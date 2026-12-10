@@ -280,13 +280,16 @@ describe('TRANSACTIONS section', () => {
       '',
       'OPT',
     ])
-    // Expired, no longer held: opened inside the recorded history.
-    expect(rowFor(lines, 'AAPL  261120C00250000')[2]).toBe('OPTION_OPEN')
-    // Legacy fill without a contract: anchored to the current (zero) holding, so the buy closes.
+    // Expired, no longer held, and older fills show the history covers it: opened inside the recorded history.
+    const expired = rowFor(lines, 'AAPL  261120C00250000')
+    expect(expired[2]).toBe('OPTION_OPEN')
+    expect(expired[11]).toContain('remaining position removed: expired 2026-11-20')
+    // Legacy fill without a contract: open/close is not guessed.
     const legacy = rowFor(lines, 'NVDA')
-    expect(legacy[2]).toBe('OPTION_CLOSE')
+    expect(legacy[2]).toBe('OPTION_TRADE')
     expect(legacy[7]).toBe('-200')
-    expect(legacy[11]).toContain('OCC symbol not recorded')
+    expect(legacy[11]).toContain('underlying NVDA')
+    expect(legacy[11]).toContain('open/close unknown: contract not recorded')
     expect(legacy[11]).toContain('multiplier assumed 100')
   })
 
@@ -303,6 +306,126 @@ describe('TRANSACTIONS section', () => {
     expect(rowFor(lines, 'BUY', 'SPY')[11]).toBe('from cash ledger; no fill recorded')
     expect(lines.filter((line) => line.includes('-1501'))).toHaveLength(1)
     expect(lines.join('\n')).not.toMatch(/DIVIDEND|private-|fill-|ledger-/)
+  })
+})
+
+describe('TRANSACTIONS review fixes', () => {
+  const empty: ActivityExportData = { positions: [], brokerageTransactions: [], fundDetails: [], fxRates: [] }
+  const transactions = (data: ActivityExportData) => section(formatActivitySections(data, exportedAt), 'TRANSACTIONS')
+
+  it('keeps a ledger trade unless that specific trade is stored as a fill', () => {
+    const lines = transactions({
+      ...empty,
+      brokerageTransactions: [
+        fill({ symbol: 'AAPL', quantity: 5, price: 100, executedAt: '2026-10-01T15:00:00.000Z' }),
+      ],
+      fundDetails: [
+        ledger({
+          rawType: 'Trade',
+          classifiedType: 'TRADE',
+          symbol: 'AAPL',
+          action: 'BUY',
+          amount: -1000,
+          businessDate: '2026-11-12',
+        }),
+      ],
+    })
+    expect(rowFor(lines, 'BUY', 'AAPL', '2026-11-12')[11]).toBe('from cash ledger; no fill recorded')
+  })
+
+  it('drops a ledger trade matched to a fill a day apart, one ledger row per fill', () => {
+    const lines = transactions({
+      ...empty,
+      brokerageTransactions: [
+        fill({ symbol: 'AAPL', quantity: 5, price: 100, executedAt: '2026-11-12T20:30:00.000Z' }),
+      ],
+      fundDetails: [
+        ledger({
+          id: 'trade-a',
+          rawType: 'Trade',
+          classifiedType: 'TRADE',
+          symbol: 'AAPL',
+          action: 'BUY',
+          amount: -500,
+          businessDate: '2026-11-13',
+        }),
+        ledger({
+          id: 'trade-b',
+          rawType: 'Trade',
+          classifiedType: 'TRADE',
+          symbol: 'AAPL',
+          action: 'BUY',
+          amount: -400,
+          businessDate: '2026-11-13',
+        }),
+      ],
+    })
+    expect(lines.filter((line) => line.includes('from cash ledger'))).toHaveLength(1)
+    expect(rowFor(lines, 'from cash ledger; no fill recorded')[7]).toBe('-400')
+  })
+
+  it('uses an assignment ledger entry to explain an option removed before expiry', () => {
+    const putSale = fill({
+      secType: 'OPT',
+      identifier: 'AAPL  261218P00150000',
+      action: 'SELL',
+      quantity: 1,
+      price: 2,
+      executedAt: '2026-11-20T15:00:00.000Z',
+    })
+    const olderFill = fill({ symbol: 'MSFT', executedAt: '2026-08-01T15:00:00.000Z' })
+    const assignment = ledger({
+      rawType: 'Option Assignment',
+      classifiedType: 'UNKNOWN',
+      symbol: 'AAPL',
+      businessDate: '2026-11-25',
+    })
+
+    const assigned = rowFor(
+      transactions({ ...empty, brokerageTransactions: [putSale, olderFill], fundDetails: [assignment] }),
+      'AAPL  261218P00150000'
+    )
+    expect(assigned[2]).toBe('OPTION_OPEN')
+    expect(assigned[11]).toContain('remaining position removed: assignment recorded 2026-11-25')
+
+    const unexplained = rowFor(
+      transactions({ ...empty, brokerageTransactions: [putSale, olderFill] }),
+      'AAPL  261218P00150000'
+    )
+    expect(unexplained[2]).toBe('OPTION_TRADE')
+    expect(unexplained[11]).toContain('open/close unknown')
+
+    const noHistory = rowFor(
+      transactions({ ...empty, brokerageTransactions: [putSale], fundDetails: [assignment] }),
+      'AAPL  261218P00150000'
+    )
+    expect(noHistory[2]).toBe('OPTION_TRADE')
+  })
+
+  it('leaves the symbol blank on cash events unless it is a known instrument', () => {
+    const lines = transactions({
+      ...empty,
+      positions: [position({ symbol: 'AAPL', quantity: 1 })],
+      fundDetails: [
+        ledger({
+          rawType: 'Funds Transfer In',
+          classifiedType: 'TRANSFER_IN',
+          symbol: 'FUNDS TRANSFER IN',
+          amount: 100,
+          businessDate: '2026-11-12',
+        }),
+        ledger({
+          rawType: 'SEC Fee',
+          classifiedType: 'FEE',
+          symbol: 'AAPL',
+          amount: -0.02,
+          businessDate: '2026-11-13',
+        }),
+      ],
+    })
+    expect(rowFor(lines, 'TRANSFER')[3]).toBe('')
+    expect(lines.join('\n')).not.toContain('FUNDS TRANSFER IN |')
+    expect(rowFor(lines, 'FEE')[3]).toBe('AAPL')
   })
 })
 
@@ -334,6 +457,40 @@ describe('DISTRIBUTIONS section', () => {
       '2026-11 | 23.8 | ',
       '2025-12 | 38.46153846 | ',
     ])
+  })
+
+  it('keeps same-day dividends for one symbol as separate payments', () => {
+    const data: ActivityExportData = {
+      positions: [],
+      brokerageTransactions: [],
+      fxRates: [],
+      fundDetails: [
+        ledger({ id: 'regular', symbol: 'AAPL', amount: 24, businessDate: '2026-11-14' }),
+        ledger({ id: 'special', symbol: 'AAPL', amount: 100, businessDate: '2026-11-14' }),
+        ledger({
+          id: 'tax-regular',
+          symbol: 'AAPL',
+          rawType: 'Dividend Tax',
+          classifiedType: 'DIVIDEND_TAX',
+          amount: -7.2,
+          businessDate: '2026-11-14',
+        }),
+        ledger({
+          id: 'tax-special',
+          symbol: 'AAPL',
+          rawType: 'Dividend Tax',
+          classifiedType: 'DIVIDEND_TAX',
+          amount: -30,
+          businessDate: '2026-11-14',
+        }),
+      ],
+    }
+    const output = formatActivitySections(data, exportedAt)
+    expect(section(output, 'DISTRIBUTIONS (').slice(2)).toEqual([
+      '2026-11-14 | AAPL | 100 | 30 | 70 | USD',
+      '2026-11-14 | AAPL | 24 | 7.2 | 16.8 | USD',
+    ])
+    expect(section(output, 'DISTRIBUTIONS MONTHLY NET BY SYMBOL')[2]).toBe('2026-11 | AAPL | USD | 86.8')
   })
 
   it('flags months whose currencies have no cached FX rate instead of guessing', () => {

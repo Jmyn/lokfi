@@ -193,48 +193,110 @@ interface ClassifiedFill {
   note: string
 }
 
+/** Option fill type when the records cannot tell an opening trade from a closing one. */
+export const UNCERTAIN_OPTION_TYPE = 'OPTION_TRADE'
+
+const LIFECYCLE_TYPES = new Set(['ASSIGNMENT', 'EXERCISE', 'EXPIRY'])
+
+interface LifecycleEvent {
+  source: string
+  symbol: string
+  date: string
+  type: string
+}
+
 /**
  * Label option fills as OPTION_OPEN / OPTION_CLOSE by replaying fills per contract.
- * The position before the first recorded fill is anchored to the current
- * position (current quantity minus all recorded fills). Contracts that are no
- * longer held and have passed expiry are assumed to have opened within the
- * recorded history, since expiry or assignment removed them without a fill.
+ *
+ * The position before the first recorded fill is only known when:
+ * - the contract is still held: start = current quantity - recorded fills; or
+ * - it is no longer held and its fills net to zero: start = 0; or
+ * - it is no longer held with a net position left over, that remainder is explained
+ *   by an expiry (expiry date passed) or an assignment/exercise/expiry ledger entry
+ *   for the underlying, and older fills from the same broker show the history
+ *   reaches back before this contract was first traded: start = 0.
+ * Anything else (including fills with no recorded OCC contract) is labelled
+ * OPTION_TRADE with the reason, rather than guessed.
  */
 function classifyOptionFills(
   transactions: BrokerageTransaction[],
   positions: BrokeragePosition[],
+  lifecycleEvents: LifecycleEvent[],
   exportDate: string
 ): Map<string, ClassifiedFill> {
   const current = new Map<string, number>()
   for (const position of positions.filter(isOptionPosition)) {
-    const keys = [contractKey(position.source, undefined, position.symbol)]
-    if (position.identifier) keys.push(contractKey(position.source, position.identifier, position.symbol))
-    for (const key of keys) current.set(key, (current.get(key) ?? 0) + position.quantity)
+    if (!position.identifier) continue
+    const key = contractKey(position.source, position.identifier, position.symbol)
+    current.set(key, (current.get(key) ?? 0) + position.quantity)
   }
 
+  const earliestFillBySource = new Map<string, string>()
+  for (const t of transactions) {
+    const earliest = earliestFillBySource.get(t.source)
+    if (!earliest || t.executedAt < earliest) earliestFillBySource.set(t.source, t.executedAt)
+  }
+
+  const result = new Map<string, ClassifiedFill>()
   const byContract = new Map<string, BrokerageTransaction[]>()
   for (const transaction of transactions.filter(isOptionFill)) {
+    if (!transaction.identifier) {
+      result.set(transaction.id, {
+        type: UNCERTAIN_OPTION_TYPE,
+        note: 'open/close unknown: contract not recorded',
+      })
+      continue
+    }
     const key = contractKey(transaction.source, transaction.identifier, transaction.symbol)
     byContract.set(key, [...(byContract.get(key) ?? []), transaction])
   }
 
-  const result = new Map<string, ClassifiedFill>()
   for (const [key, fills] of byContract) {
     fills.sort((a, b) => a.executedAt.localeCompare(b.executedAt) || a.id.localeCompare(b.id))
     const signed = (t: BrokerageTransaction) => (t.action === 'BUY' ? t.quantity : -t.quantity)
     const total = fills.reduce((sum, t) => sum + signed(t), 0)
     const held = current.get(key)
-    const contract = parseOcc(fills[0].identifier)
-    const expiredAndGone = held == null && contract != null && contract.expiry < exportDate
-    let running = expiredAndGone ? 0 : (held ?? 0) - total
-    const baseNote = fills[0].identifier ? '' : 'open/close inferred per underlying'
+    const first = fills[0]
+    const lastDate = fills[fills.length - 1].executedAt.slice(0, 10)
+    const contract = parseOcc(first.identifier)
+
+    let start: number | undefined
+    let removal = ''
+    if (held != null) start = held - total
+    else if (total === 0) start = 0
+    else {
+      const event = lifecycleEvents.find(
+        (e) =>
+          e.source === first.source &&
+          e.date >= lastDate &&
+          (e.symbol === first.symbol || (contract != null && e.symbol === contract.root))
+      )
+      if (event) removal = `${event.type.toLowerCase()} recorded ${event.date}`
+      else if (contract && contract.expiry < exportDate) removal = `expired ${contract.expiry}`
+      const historyCoversContract = (earliestFillBySource.get(first.source) ?? first.executedAt) < first.executedAt
+      if (removal && historyCoversContract) start = 0
+    }
+
+    if (start == null) {
+      const reason =
+        held == null && total !== 0
+          ? 'open/close unknown: contract no longer held and the records do not show how it was opened or removed'
+          : 'open/close unknown'
+      for (const fill of fills) result.set(fill.id, { type: UNCERTAIN_OPTION_TYPE, note: reason })
+      continue
+    }
+
+    let running = start
     for (const fill of fills) {
       const change = signed(fill)
       const opens = running === 0 || Math.sign(running) === Math.sign(change)
       const crosses = !opens && Math.abs(change) > Math.abs(running)
       result.set(fill.id, {
         type: opens ? 'OPTION_OPEN' : 'OPTION_CLOSE',
-        note: [baseNote, crosses ? `closes ${Math.abs(running)} and opens ${Math.abs(running + change)}` : '']
+        note: [
+          crosses ? `closes ${Math.abs(running)} and opens ${Math.abs(running + change)}` : '',
+          held == null && removal ? `remaining position removed: ${removal}` : '',
+        ]
           .filter(Boolean)
           .join('; '),
       })
@@ -312,10 +374,73 @@ function fundDetailType(detail: BrokerageFundDetail): { type: string; note: stri
   }
 }
 
+const LEDGER_MATCH_DAYS = 1
+
+/**
+ * Match each ledger TRADE entry to at most one stored fill (same broker, symbol,
+ * action and quantity where recorded, trade date within a day), so a ledger row
+ * is dropped only when that specific trade is already exported as a fill.
+ */
+function matchLedgerTrades(fundDetails: BrokerageFundDetail[], fills: BrokerageTransaction[]): Set<string> {
+  const pairs: Array<{ detailId: string; fillId: string; score: number }> = []
+  for (const detail of fundDetails) {
+    if (detail.classifiedType !== 'TRADE' || !detail.symbol) continue
+    const date = detail.businessDate.slice(0, 10)
+    const action = detail.action ?? (detail.amount < 0 ? 'BUY' : 'SELL')
+    for (const fill of fills) {
+      if (fill.source !== detail.source || fill.symbol !== detail.symbol || fill.action !== action) continue
+      if (detail.quantity != null && detail.quantity !== fill.quantity) continue
+      const dates = [fill.executedAt.slice(0, 10), tradeDate(fill.executedAt, fill.currency, fill.secType)]
+      const dayGap = Math.min(...dates.map((d) => daysBetween(d, date)))
+      if (dayGap > LEDGER_MATCH_DAYS) continue
+      const { multiplier } = multiplierFor(fill, [])
+      const amountGap = Math.abs(Math.abs(detail.amount) - fill.quantity * fill.price * (multiplier ?? 1))
+      pairs.push({ detailId: detail.id, fillId: fill.id, score: dayGap * 1e12 + amountGap })
+    }
+  }
+  // Closest pairs first; each ledger entry and each fill is matched at most once.
+  pairs.sort((a, b) => a.score - b.score || a.detailId.localeCompare(b.detailId) || a.fillId.localeCompare(b.fillId))
+  const usedFills = new Set<string>()
+  const matched = new Set<string>()
+  for (const pair of pairs) {
+    if (matched.has(pair.detailId) || usedFills.has(pair.fillId)) continue
+    matched.add(pair.detailId)
+    usedFills.add(pair.fillId)
+  }
+  return matched
+}
+
+/** Instrument symbols Lokfi has seen in positions or fills, per broker. */
+function knownInstruments(data: ActivityExportData): Set<string> {
+  const known = new Set<string>()
+  for (const p of data.positions) known.add(`${p.source}|${p.symbol}`)
+  for (const t of data.brokerageTransactions) known.add(`${t.source}|${t.symbol}`)
+  return known
+}
+
 function formatTransactions(data: ActivityExportData, windows: ExportWindows, usdRate: UsdRateLookup): string[] {
   const rows: TransactionRow[] = []
   const inWindow = (date: string) => date >= windows.transactionsWindowStart && date <= windows.exportDate
-  const optionTypes = classifyOptionFills(data.brokerageTransactions, data.positions, windows.exportDate)
+  const lifecycleEvents: LifecycleEvent[] = []
+  for (const detail of data.fundDetails) {
+    const kind = fundDetailType(detail)
+    if (kind && LIFECYCLE_TYPES.has(kind.type) && detail.symbol) {
+      lifecycleEvents.push({
+        source: detail.source,
+        symbol: detail.symbol,
+        date: detail.businessDate.slice(0, 10),
+        type: kind.type,
+      })
+    }
+  }
+  const optionTypes = classifyOptionFills(
+    data.brokerageTransactions,
+    data.positions,
+    lifecycleEvents,
+    windows.exportDate
+  )
+  const matchedLedgerTrades = matchLedgerTrades(data.fundDetails, data.brokerageTransactions)
+  const instruments = knownInstruments(data)
 
   for (const fill of data.brokerageTransactions) {
     const date = tradeDate(fill.executedAt, fill.currency, fill.secType)
@@ -342,7 +467,7 @@ function formatTransactions(data: ActivityExportData, windows: ExportWindows, us
         fxCell(usdRate(fill.currency, date), fill.currency),
         [
           fill.secType && fill.secType !== 'STK' ? fill.secType : '',
-          isOption && !fill.identifier ? `underlying ${fill.symbol}; OCC symbol not recorded` : '',
+          isOption && !fill.identifier ? `underlying ${fill.symbol}` : '',
           option?.note,
           multiplierNote,
         ]
@@ -352,13 +477,12 @@ function formatTransactions(data: ActivityExportData, windows: ExportWindows, us
     })
   }
 
-  // Ledger trades are only a fallback when no fills are stored for that symbol (mirrors the unified view).
-  const fillSymbols = new Set(data.brokerageTransactions.map((t) => `${t.source}|${t.symbol}`))
+  // Ledger trades are a fallback: dropped only when matched to a specific stored fill.
   for (const detail of data.fundDetails) {
     const date = detail.businessDate.slice(0, 10)
     if (!inWindow(date)) continue
     if (detail.classifiedType === 'TRADE') {
-      if (fillSymbols.has(`${detail.source}|${detail.symbol ?? ''}`)) continue
+      if (matchedLedgerTrades.has(detail.id)) continue
       const action = detail.action ?? (detail.amount < 0 ? 'BUY' : 'SELL')
       const quantity = detail.quantity == null ? undefined : action === 'BUY' ? detail.quantity : -detail.quantity
       rows.push({
@@ -390,7 +514,8 @@ function formatTransactions(data: ActivityExportData, windows: ExportWindows, us
         date,
         detail.source,
         kind.type,
-        detail.symbol ?? '',
+        // Ledger symbols are parsed from free-text descriptions; keep only known instruments.
+        detail.symbol && instruments.has(`${detail.source}|${detail.symbol}`) ? detail.symbol : '',
         '',
         '',
         detail.currency,
@@ -428,55 +553,63 @@ function daysBetween(a: string, b: string): number {
   return Math.abs(parseIsoDate(a).getTime() - parseIsoDate(b).getTime()) / 86_400_000
 }
 
-/** Pair dividend tax ledger entries with the dividend payment for the same symbol. */
+/**
+ * One row per dividend ledger entry (same-day regular and special dividends stay
+ * separate). Each tax entry is paired with an untaxed dividend for the same
+ * symbol: the nearest date first, then the largest tax with the largest dividend.
+ */
 function buildDistributions(fundDetails: BrokerageFundDetail[]): Distribution[] {
-  const payments = new Map<string, Distribution>()
-  const keyOf = (d: BrokerageFundDetail, date: string) => `${d.source}|${d.symbol ?? ''}|${d.currency}|${date}`
-  const dividends = fundDetails.filter((d) => d.classifiedType === 'DIVIDEND')
-  const taxes = fundDetails.filter((d) => d.classifiedType === 'DIVIDEND_TAX')
-  for (const dividend of dividends) {
-    const payDate = dividend.businessDate.slice(0, 10)
-    const key = keyOf(dividend, payDate)
-    const payment = payments.get(key) ?? {
-      source: dividend.source,
-      symbol: dividend.symbol ?? UNKNOWN,
-      payDate,
-      currency: dividend.currency,
-      gross: 0,
-      tax: 0,
-    }
-    payment.gross += dividend.amount
-    payments.set(key, payment)
-  }
+  const groupOf = (d: { source: string; symbol?: string; currency: string }) =>
+    `${d.source}|${d.symbol ?? UNKNOWN}|${d.currency}`
+  const payments = fundDetails
+    .filter((d) => d.classifiedType === 'DIVIDEND')
+    .sort((a, b) => a.businessDate.localeCompare(b.businessDate) || a.id.localeCompare(b.id))
+    .map((d) => ({
+      group: groupOf(d),
+      taxed: false,
+      distribution: {
+        source: d.source,
+        symbol: d.symbol ?? UNKNOWN,
+        payDate: d.businessDate.slice(0, 10),
+        currency: d.currency,
+        gross: d.amount,
+        tax: 0,
+      } satisfies Distribution,
+    }))
+  const taxes = fundDetails
+    .filter((d) => d.classifiedType === 'DIVIDEND_TAX')
+    .sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount) || a.id.localeCompare(b.id))
   for (const tax of taxes) {
     const date = tax.businessDate.slice(0, 10)
-    let payment = payments.get(keyOf(tax, date))
-    if (!payment) {
-      payment = [...payments.values()]
-        .filter(
-          (p) =>
-            p.source === tax.source &&
-            p.symbol === (tax.symbol ?? UNKNOWN) &&
-            p.currency === tax.currency &&
-            daysBetween(p.payDate, date) <= TAX_MATCH_WINDOW_DAYS
-        )
-        .sort((a, b) => daysBetween(a.payDate, date) - daysBetween(b.payDate, date))[0]
-    }
+    const candidates = payments
+      .filter((p) => p.group === groupOf(tax) && daysBetween(p.distribution.payDate, date) <= TAX_MATCH_WINDOW_DAYS)
+      .sort(
+        (a, b) =>
+          Number(a.taxed) - Number(b.taxed) ||
+          daysBetween(a.distribution.payDate, date) - daysBetween(b.distribution.payDate, date) ||
+          Math.abs(b.distribution.gross) - Math.abs(a.distribution.gross)
+      )
+    let payment = candidates[0]
     if (!payment) {
       payment = {
-        source: tax.source,
-        symbol: tax.symbol ?? UNKNOWN,
-        payDate: date,
-        currency: tax.currency,
-        gross: 0,
-        tax: 0,
+        group: groupOf(tax),
+        taxed: false,
+        distribution: {
+          source: tax.source,
+          symbol: tax.symbol ?? UNKNOWN,
+          payDate: date,
+          currency: tax.currency,
+          gross: 0,
+          tax: 0,
+        },
       }
-      payments.set(keyOf(tax, date), payment)
+      payments.push(payment)
     }
     // Tax entries are negative when withheld and positive when refunded.
-    payment.tax += -tax.amount
+    payment.distribution.tax += -tax.amount
+    payment.taxed = true
   }
-  return [...payments.values()]
+  return payments.map((p) => p.distribution)
 }
 
 const DISTRIBUTION_HEADER = ['pay_date', 'symbol', 'gross_amount', 'withholding_tax', 'net_amount', 'currency']
@@ -484,7 +617,7 @@ const DISTRIBUTION_HEADER = ['pay_date', 'symbol', 'gross_amount', 'withholding_
 function formatDistributions(data: ActivityExportData, windows: ExportWindows, usdRate: UsdRateLookup): string[] {
   const distributions = buildDistributions(data.fundDetails)
     .filter((d) => d.payDate >= windows.distributionsWindowStart && d.payDate <= windows.exportDate)
-    .sort((a, b) => b.payDate.localeCompare(a.payDate) || a.symbol.localeCompare(b.symbol))
+    .sort((a, b) => b.payDate.localeCompare(a.payDate) || a.symbol.localeCompare(b.symbol) || b.gross - a.gross)
 
   const lines = [
     `DISTRIBUTIONS (${distributions.length}; ${windows.distributionsWindowStart} to ${windows.exportDate}; newest first)`,

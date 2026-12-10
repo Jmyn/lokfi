@@ -75,7 +75,7 @@ export function formatPortfolioExport(data: PortfolioExportData, exportedAt: Dat
     'Cost basis and unrealized profit/loss are stored broker or computed values; see the cost basis quality for each holding.',
     'This is a current snapshot, not a backup or complete transaction/performance history.',
     'TRANSACTIONS, DISTRIBUTIONS and OPEN OPTIONS are pipe-delimited with one header line each; dates are ISO (YYYY-MM-DD); "none" marks an empty section and "unknown" a value missing for that row; fields Lokfi does not store (settlement and ex-dividend dates, shares held at ex-date, per-share amounts, distribution classification) are omitted.',
-    'In TRANSACTIONS, quantity is signed (+ bought, - sold); gross_amount and net_amount are signed cash flows (net = gross - fees); fees are positive. Fill commissions and broker fee ledger entries can overlap.',
+    'In TRANSACTIONS, quantity is signed (+ bought, - sold); gross_amount and net_amount are signed cash flows (net = gross - fees); fees are positive. Fill commissions and broker fee ledger entries can overlap. OPTION_TRADE marks an option fill whose open/close the records cannot establish.',
     'FX rates to USD come from rates cached locally on days Lokfi was opened (nearest cached date on or before the event, else the earliest later one); they are approximate and never fetched by this export.',
     '',
     `HOLDINGS (${data.positions.length})`,
