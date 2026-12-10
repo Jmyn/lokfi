@@ -267,7 +267,6 @@ function multiplierFor(
 
 const TRANSACTION_HEADER = [
   'trade_date',
-  'settle_date',
   'account/broker',
   'type',
   'symbol',
@@ -331,7 +330,6 @@ function formatTransactions(data: ActivityExportData, windows: ExportWindows, us
       sortKey: `${date}|${fill.executedAt}`,
       cells: [
         date,
-        UNKNOWN,
         fill.source,
         option?.type ?? fill.action,
         isOption ? (fill.identifier ?? fill.symbol) : fill.symbol,
@@ -367,7 +365,6 @@ function formatTransactions(data: ActivityExportData, windows: ExportWindows, us
         sortKey: `${date}|${detail.businessDate}`,
         cells: [
           date,
-          UNKNOWN,
           detail.source,
           action,
           detail.symbol ?? UNKNOWN,
@@ -391,7 +388,6 @@ function formatTransactions(data: ActivityExportData, windows: ExportWindows, us
       sortKey: `${date}|${detail.businessDate}`,
       cells: [
         date,
-        UNKNOWN,
         detail.source,
         kind.type,
         detail.symbol ?? '',
@@ -483,18 +479,7 @@ function buildDistributions(fundDetails: BrokerageFundDetail[]): Distribution[] 
   return [...payments.values()]
 }
 
-const DISTRIBUTION_HEADER = [
-  'ex_date',
-  'pay_date',
-  'symbol',
-  'shares_held',
-  'per_share_amount',
-  'gross_amount',
-  'withholding_tax',
-  'net_amount',
-  'currency',
-  'classification',
-]
+const DISTRIBUTION_HEADER = ['pay_date', 'symbol', 'gross_amount', 'withholding_tax', 'net_amount', 'currency']
 
 function formatDistributions(data: ActivityExportData, windows: ExportWindows, usdRate: UsdRateLookup): string[] {
   const distributions = buildDistributions(data.fundDetails)
@@ -507,20 +492,7 @@ function formatDistributions(data: ActivityExportData, windows: ExportWindows, u
   ]
   if (distributions.length === 0) lines.push(NONE)
   for (const d of distributions) {
-    lines.push(
-      row([
-        UNKNOWN,
-        d.payDate,
-        d.symbol,
-        UNKNOWN,
-        UNKNOWN,
-        amount(d.gross),
-        amount(d.tax),
-        amount(d.gross - d.tax),
-        d.currency,
-        UNKNOWN,
-      ])
-    )
+    lines.push(row([d.payDate, d.symbol, amount(d.gross), amount(d.tax), amount(d.gross - d.tax), d.currency]))
   }
 
   const bySymbolMonth = new Map<string, { month: string; symbol: string; currency: string; net: number }>()

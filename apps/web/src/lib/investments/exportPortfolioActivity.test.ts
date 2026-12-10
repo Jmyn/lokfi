@@ -227,18 +227,17 @@ describe('TRANSACTIONS section', () => {
   it('has a title, a header line and newest-first rows within the window', () => {
     expect(lines[0]).toBe('TRANSACTIONS (16; 2026-10-26 to 2026-12-10; newest first)')
     expect(lines[1]).toBe(
-      'trade_date | settle_date | account/broker | type | symbol | quantity | price | currency | gross_amount | fees | net_amount | fx_rate_to_usd | note'
+      'trade_date | account/broker | type | symbol | quantity | price | currency | gross_amount | fees | net_amount | fx_rate_to_usd | note'
     )
     const dates = lines.slice(2).map((line) => line.split(' | ')[0])
     expect(dates).toEqual([...dates].sort().reverse())
     expect(dates.every((date) => date >= '2026-10-26' && date <= '2026-12-10')).toBe(true)
-    for (const line of lines.slice(1)) expect(line.split(' | ')).toHaveLength(13)
+    for (const line of lines.slice(1)) expect(line.split(' | ')).toHaveLength(12)
   })
 
   it('formats stock fills with signed quantity, cash flows and exchange-local trade dates', () => {
     expect(rowFor(lines, 'BUY', 'AAPL')).toEqual([
       '2026-12-09',
-      'unknown',
       'tiger',
       'BUY',
       'AAPL',
@@ -251,9 +250,8 @@ describe('TRANSACTIONS section', () => {
       '',
       '',
     ])
-    expect(rowFor(lines, 'SELL', 'MSFT').slice(0, 11)).toEqual([
+    expect(rowFor(lines, 'SELL', 'MSFT').slice(0, 10)).toEqual([
       '2026-12-02',
-      'unknown',
       'tiger',
       'SELL',
       'MSFT',
@@ -270,7 +268,6 @@ describe('TRANSACTIONS section', () => {
   it('labels option fills as opens or closes and uses the OCC symbol', () => {
     expect(rowFor(lines, 'AAPL  261218P00150000')).toEqual([
       '2026-11-20',
-      'unknown',
       'tiger',
       'OPTION_OPEN',
       'AAPL  261218P00150000',
@@ -284,26 +281,26 @@ describe('TRANSACTIONS section', () => {
       'OPT',
     ])
     // Expired, no longer held: opened inside the recorded history.
-    expect(rowFor(lines, 'AAPL  261120C00250000')[3]).toBe('OPTION_OPEN')
+    expect(rowFor(lines, 'AAPL  261120C00250000')[2]).toBe('OPTION_OPEN')
     // Legacy fill without a contract: anchored to the current (zero) holding, so the buy closes.
     const legacy = rowFor(lines, 'NVDA')
-    expect(legacy[3]).toBe('OPTION_CLOSE')
-    expect(legacy[8]).toBe('-200')
-    expect(legacy[12]).toContain('OCC symbol not recorded')
-    expect(legacy[12]).toContain('multiplier assumed 100')
+    expect(legacy[2]).toBe('OPTION_CLOSE')
+    expect(legacy[7]).toBe('-200')
+    expect(legacy[11]).toContain('OCC symbol not recorded')
+    expect(legacy[11]).toContain('multiplier assumed 100')
   })
 
   it('maps cash ledger entries to the requested types without duplicating stored fills', () => {
-    expect(rowFor(lines, 'FEE', 'Platform Fee').slice(8, 11)).toEqual(['0', '0.99', '-0.99'])
-    expect(rowFor(lines, 'FEE', 'rebate: Campaign Subsidy').slice(8, 11)).toEqual(['2', '0', '2'])
-    expect(rowFor(lines, 'DEPOSIT', 'SGD').slice(8, 12)).toEqual(['5000', '0', '5000', '0.76923077'])
-    expect(rowFor(lines, 'WITHDRAWAL')[10]).toBe('-200')
-    expect(rowFor(lines, 'TRANSFER')[10]).toBe('-300')
-    expect(rowFor(lines, 'FX_CONVERSION')[7]).toBe('SGD')
-    expect(rowFor(lines, 'INTEREST')[10]).toBe('-4.5')
-    expect(rowFor(lines, 'EXPIRY')[12]).toBe('Option Expiration')
-    expect(rowFor(lines, 'OTHER')[12]).toBe('unclassified broker entry: Weird   Thing')
-    expect(rowFor(lines, 'BUY', 'SPY')[12]).toBe('from cash ledger; no fill recorded')
+    expect(rowFor(lines, 'FEE', 'Platform Fee').slice(7, 10)).toEqual(['0', '0.99', '-0.99'])
+    expect(rowFor(lines, 'FEE', 'rebate: Campaign Subsidy').slice(7, 10)).toEqual(['2', '0', '2'])
+    expect(rowFor(lines, 'DEPOSIT', 'SGD').slice(7, 11)).toEqual(['5000', '0', '5000', '0.76923077'])
+    expect(rowFor(lines, 'WITHDRAWAL')[9]).toBe('-200')
+    expect(rowFor(lines, 'TRANSFER')[9]).toBe('-300')
+    expect(rowFor(lines, 'FX_CONVERSION')[6]).toBe('SGD')
+    expect(rowFor(lines, 'INTEREST')[9]).toBe('-4.5')
+    expect(rowFor(lines, 'EXPIRY')[11]).toBe('Option Expiration')
+    expect(rowFor(lines, 'OTHER')[11]).toBe('unclassified broker entry: Weird   Thing')
+    expect(rowFor(lines, 'BUY', 'SPY')[11]).toBe('from cash ledger; no fill recorded')
     expect(lines.filter((line) => line.includes('-1501'))).toHaveLength(1)
     expect(lines.join('\n')).not.toMatch(/DIVIDEND|private-|fill-|ledger-/)
   })
@@ -316,10 +313,10 @@ describe('DISTRIBUTIONS section', () => {
   it('lists one row per payment with paired withholding tax, newest first', () => {
     expect(lines).toEqual([
       'DISTRIBUTIONS (3; 2025-11-10 to 2026-12-10; newest first)',
-      'ex_date | pay_date | symbol | shares_held | per_share_amount | gross_amount | withholding_tax | net_amount | currency | classification',
-      'unknown | 2026-11-16 | O | unknown | unknown | 10 | 3 | 7 | USD | unknown',
-      'unknown | 2026-11-14 | AAPL | unknown | unknown | 24 | 7.2 | 16.8 | USD | unknown',
-      'unknown | 2025-12-01 | D05 | unknown | unknown | 50 | 0 | 50 | SGD | unknown',
+      'pay_date | symbol | gross_amount | withholding_tax | net_amount | currency',
+      '2026-11-16 | O | 10 | 3 | 7 | USD',
+      '2026-11-14 | AAPL | 24 | 7.2 | 16.8 | USD',
+      '2025-12-01 | D05 | 50 | 0 | 50 | SGD',
     ])
   })
 
@@ -383,5 +380,10 @@ describe('empty activity', () => {
       expect(lines).toHaveLength(3)
       expect(lines[2]).toBe('none')
     }
+  })
+
+  it('omits columns Lokfi does not store', () => {
+    const output = formatActivitySections(fixture(), exportedAt).join('\n')
+    expect(output).not.toMatch(/settle_date|ex_date|shares_held|per_share_amount|classification/)
   })
 })
