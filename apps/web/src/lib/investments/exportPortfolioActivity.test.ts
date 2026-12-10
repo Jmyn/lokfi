@@ -364,6 +364,60 @@ describe('TRANSACTIONS review fixes', () => {
     expect(rowFor(lines, 'from cash ledger; no fill recorded')[7]).toBe('-400')
   })
 
+  it('keeps a ledger trade whose amount does not agree with the same-day fill', () => {
+    const lines = transactions({
+      ...empty,
+      brokerageTransactions: [
+        fill({ symbol: 'AAPL', quantity: 1, price: 200, executedAt: '2026-11-12T15:00:00.000Z' }),
+      ],
+      fundDetails: [
+        ledger({
+          id: 'big',
+          rawType: 'Trade',
+          classifiedType: 'TRADE',
+          symbol: 'AAPL',
+          action: 'BUY',
+          amount: -2000,
+          businessDate: '2026-11-12',
+        }),
+      ],
+    })
+    expect(rowFor(lines, 'from cash ledger; no fill recorded')[7]).toBe('-2000')
+    expect(rowFor(lines, 'BUY', 'AAPL', '-200')[0]).toBe('2026-11-12')
+  })
+
+  it('does not assume a zero starting position for net-zero fills when an earlier holding could have been removed', () => {
+    const closeThenOpen = [
+      fill({
+        id: 'sell',
+        secType: 'OPT',
+        identifier: 'AAPL  261120C00250000',
+        action: 'SELL',
+        quantity: 1,
+        price: 1,
+        executedAt: '2026-11-03T15:00:00.000Z',
+      }),
+      fill({
+        id: 'buy',
+        secType: 'OPT',
+        identifier: 'AAPL  261120C00250000',
+        action: 'BUY',
+        quantity: 1,
+        price: 1,
+        executedAt: '2026-11-04T15:00:00.000Z',
+      }),
+    ]
+    const expired = transactions({ ...empty, brokerageTransactions: closeThenOpen })
+    expect(expired.filter((line) => line.includes('OPTION_TRADE'))).toHaveLength(2)
+    expect(expired.join('\n')).not.toMatch(/OPTION_OPEN|OPTION_CLOSE/)
+
+    // Not expired, not held and no lifecycle entry: nothing could have removed an earlier holding.
+    const live = closeThenOpen.map((f) => ({ ...f, identifier: 'AAPL  270115C00250000' }))
+    const liveLines = transactions({ ...empty, brokerageTransactions: live })
+    expect(rowFor(liveLines, '-1')[2]).toBe('OPTION_OPEN')
+    expect(rowFor(liveLines, 'OPTION_CLOSE')[4]).toBe('1')
+  })
+
   it('uses an assignment ledger entry to explain an option removed before expiry', () => {
     const putSale = fill({
       secType: 'OPT',
@@ -491,6 +545,43 @@ describe('DISTRIBUTIONS section', () => {
       '2026-11-14 | AAPL | 24 | 7.2 | 16.8 | USD',
     ])
     expect(section(output, 'DISTRIBUTIONS MONTHLY NET BY SYMBOL')[2]).toBe('2026-11 | AAPL | USD | 86.8')
+  })
+
+  it('pairs a withholding refund with the payment it corrects, not a later untaxed one', () => {
+    const data: ActivityExportData = {
+      positions: [],
+      brokerageTransactions: [],
+      fxRates: [],
+      fundDetails: [
+        ledger({ id: 'nov', symbol: 'O', amount: 76, businessDate: '2026-11-30' }),
+        ledger({
+          id: 'nov-tax',
+          symbol: 'O',
+          rawType: 'Dividend Tax',
+          classifiedType: 'DIVIDEND_TAX',
+          amount: -6,
+          businessDate: '2026-11-30',
+        }),
+        ledger({
+          id: 'refund',
+          symbol: 'O',
+          rawType: 'Dividend Tax',
+          classifiedType: 'DIVIDEND_TAX',
+          amount: 3,
+          businessDate: '2026-12-01',
+        }),
+        ledger({ id: 'dec', symbol: 'O', amount: 100, businessDate: '2026-12-04' }),
+      ],
+    }
+    const output = formatActivitySections(data, exportedAt)
+    expect(section(output, 'DISTRIBUTIONS (').slice(2)).toEqual([
+      '2026-12-04 | O | 100 | 0 | 100 | USD',
+      '2026-11-30 | O | 76 | 3 | 73 | USD',
+    ])
+    expect(section(output, 'DISTRIBUTIONS MONTHLY NET BY SYMBOL').slice(2)).toEqual([
+      '2026-12 | O | USD | 100',
+      '2026-11 | O | USD | 73',
+    ])
   })
 
   it('flags months whose currencies have no cached FX rate instead of guessing', () => {

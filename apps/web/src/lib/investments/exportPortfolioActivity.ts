@@ -210,11 +210,12 @@ interface LifecycleEvent {
  *
  * The position before the first recorded fill is only known when:
  * - the contract is still held: start = current quantity - recorded fills; or
- * - it is no longer held and its fills net to zero: start = 0; or
- * - it is no longer held with a net position left over, that remainder is explained
- *   by an expiry (expiry date passed) or an assignment/exercise/expiry ledger entry
- *   for the underlying, and older fills from the same broker show the history
- *   reaches back before this contract was first traded: start = 0.
+ * - it is no longer held and older fills from the same broker show the history
+ *   reaches back before this contract was first traded, with any leftover position
+ *   explained by an expiry (date passed) or an assignment/exercise/expiry ledger
+ *   entry for the underlying: start = 0; or
+ * - it is no longer held, its fills net to zero, and nothing (no passed expiry, no
+ *   lifecycle entry) could have removed an earlier holding: start = 0.
  * Anything else (including fills with no recorded OCC contract) is labelled
  * OPTION_TRADE with the reason, rather than guessed.
  */
@@ -263,7 +264,6 @@ function classifyOptionFills(
     let start: number | undefined
     let removal = ''
     if (held != null) start = held - total
-    else if (total === 0) start = 0
     else {
       const event = lifecycleEvents.find(
         (e) =>
@@ -273,15 +273,19 @@ function classifyOptionFills(
       )
       if (event) removal = `${event.type.toLowerCase()} recorded ${event.date}`
       else if (contract && contract.expiry < exportDate) removal = `expired ${contract.expiry}`
+      // Older fills from the same broker mean every trade in this contract is recorded.
       const historyCoversContract = (earliestFillBySource.get(first.source) ?? first.executedAt) < first.executedAt
-      if (removal && historyCoversContract) start = 0
+      if (historyCoversContract) {
+        if (total === 0 || removal) start = 0
+      } else if (total === 0 && !removal) {
+        // Not held, nothing could have removed it, and the fills net out: there was no earlier holding.
+        start = 0
+      }
     }
 
     if (start == null) {
       const reason =
-        held == null && total !== 0
-          ? 'open/close unknown: contract no longer held and the records do not show how it was opened or removed'
-          : 'open/close unknown'
+        'open/close unknown: contract no longer held and the records do not show its position before the first recorded fill'
       for (const fill of fills) result.set(fill.id, { type: UNCERTAIN_OPTION_TYPE, note: reason })
       continue
     }
@@ -375,10 +379,13 @@ function fundDetailType(detail: BrokerageFundDetail): { type: string; note: stri
 }
 
 const LEDGER_MATCH_DAYS = 1
+const LEDGER_AMOUNT_TOLERANCE_MIN = 1
+const LEDGER_AMOUNT_TOLERANCE_PCT = 0.01
 
 /**
  * Match each ledger TRADE entry to at most one stored fill (same broker, symbol,
- * action and quantity where recorded, trade date within a day), so a ledger row
+ * action and quantity where recorded, trade date within a day, amount agreeing
+ * within commission plus 1% or 1 unit), so a ledger row
  * is dropped only when that specific trade is already exported as a fill.
  */
 function matchLedgerTrades(fundDetails: BrokerageFundDetail[], fills: BrokerageTransaction[]): Set<string> {
@@ -394,7 +401,13 @@ function matchLedgerTrades(fundDetails: BrokerageFundDetail[], fills: BrokerageT
       const dayGap = Math.min(...dates.map((d) => daysBetween(d, date)))
       if (dayGap > LEDGER_MATCH_DAYS) continue
       const { multiplier } = multiplierFor(fill, [])
-      const amountGap = Math.abs(Math.abs(detail.amount) - fill.quantity * fill.price * (multiplier ?? 1))
+      if (multiplier == null) continue
+      const gross = fill.quantity * fill.price * multiplier
+      const amountGap = Math.abs(Math.abs(detail.amount) - gross)
+      // The ledger amount may include commission and small fees; anything further apart is a different trade.
+      const tolerance =
+        (fill.commission ?? 0) + Math.max(LEDGER_AMOUNT_TOLERANCE_MIN, gross * LEDGER_AMOUNT_TOLERANCE_PCT)
+      if (amountGap > tolerance) continue
       pairs.push({ detailId: detail.id, fillId: fill.id, score: dayGap * 1e12 + amountGap })
     }
   }
@@ -555,8 +568,9 @@ function daysBetween(a: string, b: string): number {
 
 /**
  * One row per dividend ledger entry (same-day regular and special dividends stay
- * separate). Each tax entry is paired with an untaxed dividend for the same
- * symbol: the nearest date first, then the largest tax with the largest dividend.
+ * separate). Each tax entry or refund is paired with the dividend for the same
+ * symbol nearest in date (an earlier one on a tie); among same-day dividends, an
+ * untaxed one first, then the largest tax with the largest dividend.
  */
 function buildDistributions(fundDetails: BrokerageFundDetail[]): Distribution[] {
   const groupOf = (d: { source: string; symbol?: string; currency: string }) =>
@@ -585,8 +599,10 @@ function buildDistributions(fundDetails: BrokerageFundDetail[]): Distribution[] 
       .filter((p) => p.group === groupOf(tax) && daysBetween(p.distribution.payDate, date) <= TAX_MATCH_WINDOW_DAYS)
       .sort(
         (a, b) =>
-          Number(a.taxed) - Number(b.taxed) ||
           daysBetween(a.distribution.payDate, date) - daysBetween(b.distribution.payDate, date) ||
+          // Tax entries follow the payment they correct, so prefer an earlier payment on a tie.
+          Number(a.distribution.payDate > date) - Number(b.distribution.payDate > date) ||
+          Number(a.taxed) - Number(b.taxed) ||
           Math.abs(b.distribution.gross) - Math.abs(a.distribution.gross)
       )
     let payment = candidates[0]
