@@ -31,6 +31,9 @@ function fixture(): PortfolioExportData {
     buckets: createDefaultPortfolioBuckets(fetchedAt).map((bucket) => ({ ...bucket, targetPct: 0 })),
     assignments: [{ securityKey: 'STK:AAPL', bucketId: 'bucket_growth', createdAt: fetchedAt, updatedAt: fetchedAt }],
     syncLogs: [],
+    brokerageTransactions: [],
+    fundDetails: [],
+    fxRates: [],
   }
 }
 
@@ -157,13 +160,45 @@ describe('formatPortfolioExport', () => {
 
   it('handles an empty portfolio explicitly', () => {
     const output = formatPortfolioExport(
-      { positions: [], accounts: [], extensions: [], buckets: [], assignments: [], syncLogs: [] },
+      {
+        positions: [],
+        accounts: [],
+        extensions: [],
+        buckets: [],
+        assignments: [],
+        syncLogs: [],
+        brokerageTransactions: [],
+        fundDetails: [],
+        fxRates: [],
+      },
       exportedAt
     )
     expect(output).toContain('No holdings stored.')
     expect(output).toContain('No investment cash balances stored.')
     expect(output).toContain('No allocation buckets stored.')
     expect(output).toContain('No sync history stored')
+    expect(output.match(/^none$/gm)).toHaveLength(5)
+  })
+
+  it('starts with the window summary line and appends the new sections after the existing ones', () => {
+    const output = formatPortfolioExport(fixture(), exportedAt)
+    const lines = output.split('\n')
+    expect(lines[0]).toBe(
+      'export_date=2026-09-08 | transactions_window_start=2026-07-25 | distributions_window_start=2025-08-08'
+    )
+    expect(lines[1]).toBe('LOKFI PORTFOLIO')
+    const order = [
+      'HOLDINGS (1)',
+      'INVESTMENT CASH',
+      'ALLOCATION TARGETS',
+      'SOURCE SYNC STATUS',
+      'TRANSACTIONS (',
+      'DISTRIBUTIONS (',
+      'OPEN OPTIONS (',
+    ]
+    const indexes = order.map((heading) => lines.findIndex((line) => line.startsWith(heading)))
+    expect(indexes.every((index) => index > 0)).toBe(true)
+    expect([...indexes].sort((a, b) => a - b)).toEqual(indexes)
   })
 })
 
@@ -178,6 +213,9 @@ describe('createPortfolioExport', () => {
       portfolioBuckets: table(data.buckets),
       portfolioBucketAssignments: table(data.assignments),
       brokerageSyncLog: table(data.syncLogs),
+      brokerageTransactions: table(data.brokerageTransactions),
+      brokerageFundDetails: table(data.fundDetails),
+      fxRates: table(data.fxRates),
       transaction: vi.fn(async (_mode, _tables, read) => read()),
     }
     const result = await createPortfolioExport(database as unknown as LokfiDatabase, exportedAt)
@@ -190,6 +228,9 @@ describe('createPortfolioExport', () => {
         database.portfolioBuckets,
         database.portfolioBucketAssignments,
         database.brokerageSyncLog,
+        database.brokerageTransactions,
+        database.brokerageFundDetails,
+        database.fxRates,
       ],
       expect.any(Function)
     )
