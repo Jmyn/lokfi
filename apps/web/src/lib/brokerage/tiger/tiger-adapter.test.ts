@@ -179,6 +179,30 @@ describe('adaptOrder', () => {
     expect((result as BrokerageTransaction).symbol).toBe('AAPL')
     expect((result as BrokerageTransaction).quantity).toBe(50)
     expect((result as BrokerageTransaction).price).toBe(175)
+    expect(result).not.toHaveProperty('identifier')
+  })
+
+  it('keeps the OCC contract identifier for option fills', () => {
+    const order: TigerOrder = {
+      account: 'test-account',
+      id: 2,
+      action: 'SELL',
+      orderType: 'LMT',
+      totalQuantity: 1,
+      filledQuantity: 1,
+      avgFillPrice: 1.25,
+      symbol: 'AAPL',
+      secType: 'OPT',
+      identifier: 'AAPL  261218P00150000',
+      timeInForce: 'DAY',
+      outsideRth: false,
+      currency: 'USD',
+    }
+
+    const result = adaptOrder(order) as BrokerageTransaction
+
+    expect(result.symbol).toBe('AAPL')
+    expect(result.identifier).toBe('AAPL  261218P00150000')
   })
 
   it('normalizes BUY action', () => {

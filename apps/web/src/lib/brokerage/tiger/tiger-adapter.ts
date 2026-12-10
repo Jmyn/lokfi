@@ -92,6 +92,7 @@ export function adaptOrder(order: TigerOrder): BrokerageTransaction | null {
     currency: order.currency || 'USD',
     commission: order.commission,
     secType: order.secType as BrokerageTransaction['secType'],
+    ...(order.identifier ? { identifier: order.identifier } : {}),
     executedAt: order.latestTime ? new Date(order.latestTime).toISOString() : new Date().toISOString(),
   }
 }

@@ -1,10 +1,13 @@
 import type {
   BrokerageAccount,
+  BrokerageFundDetail,
   BrokeragePosition,
   BrokeragePositionExtension,
   BrokerageSyncLog,
+  BrokerageTransaction,
 } from '@lokfi/brokerage-core'
-import type { LokfiDatabase } from '../db/db'
+import type { FxRateRecord, LokfiDatabase } from '../db/db'
+import { formatActivitySections, formatSummaryLine, getExportWindows } from './exportPortfolioActivity'
 import {
   type DbPortfolioBucket,
   type DbPortfolioBucketAssignment,
@@ -20,6 +23,9 @@ export interface PortfolioExportData {
   buckets: DbPortfolioBucket[]
   assignments: DbPortfolioBucketAssignment[]
   syncLogs: BrokerageSyncLog[]
+  brokerageTransactions: BrokerageTransaction[]
+  fundDetails: BrokerageFundDetail[]
+  fxRates: FxRateRecord[]
 }
 
 function value(input: string | number | null | undefined): string {
@@ -59,14 +65,18 @@ export function formatPortfolioExport(data: PortfolioExportData, exportedAt: Dat
   const bucketById = buildBucketLookup(data.buckets)
   const assignmentBySecurity = buildAssignmentLookup(data.assignments)
   const lines = [
+    formatSummaryLine(getExportWindows(exportedAt)),
     'LOKFI PORTFOLIO',
     `Exported at: ${exportedAt.toISOString()}`,
     'Scope: all investment holdings, cash balances, and allocation targets currently stored in Lokfi.',
     'This export does not refresh broker data. Fetched timestamps below describe data freshness, not live quote times.',
-    'Amounts remain in their original currencies; no currency conversion or combined portfolio total is applied.',
+    'Holdings and cash amounts remain in their original currencies; no currency conversion or combined portfolio total is applied to them.',
     'Unavailable values are not zero. Market values are never substituted with cost estimates.',
     'Cost basis and unrealized profit/loss are stored broker or computed values; see the cost basis quality for each holding.',
     'This is a current snapshot, not a backup or complete transaction/performance history.',
+    'TRANSACTIONS, DISTRIBUTIONS and OPEN OPTIONS are pipe-delimited with one header line each; dates are ISO (YYYY-MM-DD); "none" marks an empty section and "unknown" a value Lokfi does not record.',
+    'In TRANSACTIONS, quantity is signed (+ bought, - sold); gross_amount and net_amount are signed cash flows (net = gross - fees); fees are positive. Fill commissions and broker fee ledger entries can overlap.',
+    'FX rates to USD come from rates cached locally on days Lokfi was opened (nearest cached date on or before the event, else the earliest later one); they are approximate and never fetched by this export.',
     '',
     `HOLDINGS (${data.positions.length})`,
   ]
@@ -137,6 +147,19 @@ export function formatPortfolioExport(data: PortfolioExportData, exportedAt: Dat
   for (const [key, log] of [...latestLogs.entries()].sort(([a], [b]) => a.localeCompare(b))) {
     lines.push(`${value(key)}: ${value(log.status)} at ${value(log.lastSyncAt)}`)
   }
+
+  lines.push(
+    '',
+    ...formatActivitySections(
+      {
+        positions: data.positions,
+        brokerageTransactions: data.brokerageTransactions,
+        fundDetails: data.fundDetails,
+        fxRates: data.fxRates,
+      },
+      exportedAt
+    )
+  )
   return `${lines.join('\n')}\n`
 }
 
@@ -151,17 +174,43 @@ export async function createPortfolioExport(database: LokfiDatabase, exportedAt 
       database.portfolioBuckets,
       database.portfolioBucketAssignments,
       database.brokerageSyncLog,
+      database.brokerageTransactions,
+      database.brokerageFundDetails,
+      database.fxRates,
     ],
     async (): Promise<PortfolioExportData> => {
-      const [positions, accounts, extensions, buckets, assignments, syncLogs] = await Promise.all([
+      const [
+        positions,
+        accounts,
+        extensions,
+        buckets,
+        assignments,
+        syncLogs,
+        brokerageTransactions,
+        fundDetails,
+        fxRates,
+      ] = await Promise.all([
         database.brokeragePositions.toArray(),
         database.brokerageAccounts.toArray(),
         database.brokeragePositionExtensions.filter((extension) => extension.key === 'basisQuality').toArray(),
         database.portfolioBuckets.toArray(),
         database.portfolioBucketAssignments.toArray(),
         database.brokerageSyncLog.toArray(),
+        database.brokerageTransactions.toArray(),
+        database.brokerageFundDetails.toArray(),
+        database.fxRates.toArray(),
       ])
-      return { positions, accounts, extensions, buckets, assignments, syncLogs }
+      return {
+        positions,
+        accounts,
+        extensions,
+        buckets,
+        assignments,
+        syncLogs,
+        brokerageTransactions,
+        fundDetails,
+        fxRates,
+      }
     }
   )
   return {

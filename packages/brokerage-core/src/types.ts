@@ -85,6 +85,8 @@ export interface BrokerageTransaction {
   executedAt: string
   /** Security type of the traded instrument (STK, OPT, etc.). Added for filtering option vs. stock trades. */
   secType?: SecurityType
+  /** Option/derivative: OCC option symbol (e.g. "CRWV  260508P00106000"); `symbol` holds the underlying */
+  identifier?: string
 }
 
 // ── Fund Detail ───────────────────────────────────────────────────────────
