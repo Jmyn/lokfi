@@ -3,6 +3,7 @@
  *
  * Usage:
  *   pnpm --filter @lokfi/web test-tiger
+ *   pnpm --filter @lokfi/web test-tiger --shape   # field names only, safe to share
  *
  * Credentials are loaded from, in order:
  *   1. A .env file in apps/web/ (copy .env.example to .env)
@@ -23,6 +24,7 @@ import 'dotenv/config'
 import * as fs from 'node:fs'
 import { TigerAuthError, TigerHttpClient, TigerHttpError } from '../src/lib/brokerage/tiger/tiger-http-client'
 import type { TigerAsset, TigerFundDetail, TigerOrder, TigerPosition } from '../src/lib/brokerage/tiger/tiger-types'
+import { printShape } from './tiger-shape'
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
@@ -90,6 +92,7 @@ function readPrivateKey(value: string): string {
 // ── Main ───────────────────────────────────────────────────────────────────
 
 async function main(): Promise<void> {
+  const shapeOnly = process.argv.includes('--shape')
   console.log(bold('Tiger OpenAPI — Connection Verification\n'))
   console.log(dim(`API Base: https://openapi.tigerfintech.com`))
   console.log(dim(`SDK Ref:  @tigeropenapi/tigeropen v0.1.0\n`))
@@ -115,6 +118,11 @@ async function main(): Promise<void> {
   }
 
   const privateKey = readPrivateKey(privateKeyRaw)
+
+  if (shapeOnly) {
+    await printShape(new TigerHttpClient({ tigerId, privateKey, account, language: 'en_US' }), account)
+    return
+  }
 
   console.log(dim(`Tiger ID:  ${tigerId.slice(0, 4)}...`))
   console.log(dim(`Account:   ${account}`))
