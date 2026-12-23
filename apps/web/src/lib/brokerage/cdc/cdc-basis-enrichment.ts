@@ -127,13 +127,12 @@ export async function computeCdcBasisEnrichment(
 
     for (const pos of tokenPositions) {
       const costBasis = avgCost * pos.quantity
-      const marketValue = pos.marketValue ?? 0
-      const unrealizedPnl = marketValue - costBasis
+      const unrealizedPnl = pos.marketValue === undefined ? undefined : pos.marketValue - costBasis
       updatedPositions.push({
         ...pos,
         avgCost,
         unrealizedPnl,
-        unrealizedPnlPercent: costBasis > 0 ? unrealizedPnl / costBasis : undefined,
+        unrealizedPnlPercent: unrealizedPnl !== undefined && costBasis > 0 ? unrealizedPnl / costBasis : undefined,
       })
       extensions.push(
         { positionId: pos.id, key: BASIS_QUALITY_EXT_KEY, value: JSON.stringify(quality) },

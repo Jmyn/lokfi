@@ -22,6 +22,7 @@ import {
   adaptKlineBars,
   adaptOrder,
   adaptPosition,
+  adaptPrimeAsset,
   enrichTradeFundDetail,
 } from './tiger-adapter'
 import { TigerHttpClient } from './tiger-http-client'
@@ -32,6 +33,7 @@ import type {
   TigerKlineBar,
   TigerOrder,
   TigerPosition,
+  TigerPrimeAsset,
 } from './tiger-types'
 
 /**
@@ -300,48 +302,35 @@ export class TigerProvider implements BrokerageProvider {
     return adapted
   }
 
+  /**
+   * Fetch cash and account totals. Tiger serves Global accounts (IDs starting
+   * with U, or DU for paper) from `assets` and all others from `prime_assets`.
+   *
+   * Errors are never swallowed: a failed sync must keep the saved balances.
+   */
   async fetchAccount(_onProgress?: ProviderProgress): Promise<BrokerageAccount[]> {
-    // Assets response: { items: TigerAsset[] } where each item has segments[]
-    type AssetResponse = { items?: TigerAsset[] }
-    const accounts: BrokerageAccount[] = []
+    if (!/^D?U/i.test(this.account)) {
+      const prime = await this.client.execute<TigerPrimeAsset>({
+        method: 'prime_assets',
+        bizContent: this.bizContent({ base_currency: 'USD' }),
+      })
+      if (!Array.isArray(prime?.segments) || prime.segments.length === 0) {
+        throw new Error('Tiger returned no account segments, so the saved cash balances were kept')
+      }
+      return adaptPrimeAsset(prime)
+    }
 
-    // Fetch standard assets
-    const standard = await this.client.execute<AssetResponse>({
+    const response = await this.client.execute<{ items?: TigerAsset[] }>({
       method: 'assets',
       bizContent: this.bizContent(),
     })
-
-    const items = standard?.items ?? []
-    for (const item of items) {
-      accounts.push(adaptAsset(item))
-      // Also add per-segment records
-      if (item.segments) {
-        for (const seg of item.segments) {
-          accounts.push(adaptAssetSegment(seg, item.currency))
-        }
-      }
+    if (!Array.isArray(response?.items) || response.items.length === 0) {
+      throw new Error('Tiger returned no account assets, so the saved cash balances were kept')
     }
-
-    // Prime assets may fail if account doesn't have futures permissions
-    try {
-      const prime = await this.client.execute<AssetResponse>({
-        method: 'prime_assets',
-        bizContent: this.bizContent(),
-      })
-      const primeItems = prime?.items ?? []
-      for (const item of primeItems) {
-        accounts.push(adaptAsset(item))
-        if (item.segments) {
-          for (const seg of item.segments) {
-            accounts.push(adaptAssetSegment(seg, item.currency))
-          }
-        }
-      }
-    } catch {
-      // Non-critical — prime assets unavailable
-    }
-
-    return accounts
+    return response.items.flatMap((item) => [
+      adaptAsset(item),
+      ...(item.segments ?? []).map((segment) => adaptAssetSegment(segment, item.currency)),
+    ])
   }
 
   /**

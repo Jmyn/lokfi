@@ -22,6 +22,7 @@ import type {
   TigerOrder,
   TigerOrderTransaction,
   TigerPosition,
+  TigerPrimeAsset,
 } from './tiger-types'
 
 /** Source discriminator for all Tiger records */
@@ -43,7 +44,7 @@ export function adaptPosition(raw: TigerPosition): BrokeragePosition {
     name: raw.name,
     secType,
     currency: raw.currency || 'USD',
-    quantity: raw.position,
+    quantity: raw.positionQty ?? raw.position / 10 ** (raw.positionScale ?? 0),
     avgCost: raw.averageCost,
     marketValue: raw.marketValue,
     unrealizedPnl: raw.unrealizedPnl,
@@ -128,11 +129,45 @@ export function adaptAsset(raw: TigerAsset): BrokerageAccount {
     id: `${SOURCE}_${raw.currency}`,
     source: SOURCE,
     currency: raw.currency,
-    cashBalance: raw.cashValue ?? 0,
+    cashBalance: raw.cashValue ?? undefined,
     netLiquidation: raw.netLiquidation,
     segType: undefined,
     updatedAt: new Date().toISOString(),
   }
+}
+
+const SEGMENT_TYPES: Record<string, string> = { S: 'SEC', C: 'FUT', F: 'FUND' }
+
+function segmentType(category: string): string {
+  return SEGMENT_TYPES[category] ?? category
+}
+
+/**
+ * Adapt a `prime_assets` response into one record per segment and currency.
+ *
+ * Segments hold separate cash, so together they cover the account exactly once.
+ * The segment's net liquidation value covers all of its currencies and is
+ * stored only on the record for the segment's base currency.
+ */
+export function adaptPrimeAsset(raw: TigerPrimeAsset): BrokerageAccount[] {
+  const updatedAt = new Date().toISOString()
+  return (raw.segments ?? []).flatMap((segment) => {
+    const base = segment.currency || 'USD'
+    const balances = segment.currencyAssets?.length
+      ? segment.currencyAssets.map(({ currency, cashBalance }) => ({ currency, cashBalance }))
+      : [{ currency: base, cashBalance: segment.cashBalance }]
+    // Tiger lists the currencies held, so an unlisted base currency holds nothing
+    if (!balances.some(({ currency }) => currency === base)) balances.push({ currency: base, cashBalance: 0 })
+    return balances.map(({ currency, cashBalance }) => ({
+      id: `${SOURCE}_${currency}_${segment.category}`,
+      source: SOURCE,
+      currency,
+      cashBalance: cashBalance ?? undefined,
+      netLiquidation: currency === base ? (segment.netLiquidation ?? undefined) : undefined,
+      segType: segmentType(segment.category),
+      updatedAt,
+    }))
+  })
 }
 
 /** Adapt a segment from the assets response into an account record */
@@ -141,9 +176,9 @@ export function adaptAssetSegment(segment: TigerAssetSegment, currency: string):
     id: `${SOURCE}_${currency}_${segment.category}`,
     source: SOURCE,
     currency,
-    cashBalance: segment.cashValue ?? 0,
+    cashBalance: segment.cashValue ?? undefined,
     netLiquidation: segment.netLiquidation,
-    segType: segment.category === 'S' ? 'SEC' : segment.category === 'C' ? 'FUT' : segment.category,
+    segType: segmentType(segment.category),
     updatedAt: new Date().toISOString(),
   }
 }

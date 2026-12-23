@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { computeReturn, filterSnapshotsByRange } from './portfolioPerformance'
+import { comparableSnapshots, computeReturn, filterSnapshotsByRange } from './portfolioPerformance'
 
 const snap = (date: string, value: number) => ({ date, value })
 
@@ -75,5 +75,22 @@ describe('computeReturn', () => {
     const result = computeReturn([snap('2026-01-01', 10000), snap('2026-03-01', 999999), snap('2026-05-01', 12000)])
     expect(result!.pct).toBeCloseTo(20, 5)
     expect(result!.abs).toBeCloseTo(2000, 5)
+  })
+})
+
+describe('comparableSnapshots', () => {
+  const legacy = { date: '2026-12-01', totalValue: 200, currency: 'SGD' }
+  const current = {
+    date: '2026-12-02',
+    totalValue: 100,
+    currency: 'SGD',
+    valuationVersion: 2 as const,
+    coverage: 'complete' as const,
+  }
+
+  it('never mixes older totals with current ones and skips incomplete days', () => {
+    const partial = { ...current, date: '2026-12-03', coverage: 'incomplete' as const }
+    expect(comparableSnapshots([legacy, current, partial])).toEqual([current])
+    expect(comparableSnapshots([legacy])).toEqual([legacy])
   })
 })

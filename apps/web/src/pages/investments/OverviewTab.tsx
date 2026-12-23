@@ -4,8 +4,7 @@ import { useState } from 'react'
 import { Area, AreaChart, Cell, Legend, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis } from 'recharts'
 import { AXIS_TICK, TOOLTIP_STYLE } from '../../lib/charts/chartTheme'
 import { db } from '../../lib/db/db'
-import type { DbPortfolioSnapshot } from '../../lib/db/db'
-import { convertAmount } from '../../lib/fx/convert'
+import { convertAmount, tryConvertAmount } from '../../lib/fx/convert'
 import {
   type DbPortfolioBucket,
   type DbPortfolioBucketAssignment,
@@ -17,9 +16,17 @@ import {
 import {
   type RangeKey,
   type SnapshotPoint,
+  type ValuedSnapshot,
+  comparableSnapshots,
   computeReturn,
   filterSnapshotsByRange,
 } from '../../lib/investments/portfolioPerformance'
+import {
+  type CurrencySubtotal,
+  describeValuationIssue,
+  valuePortfolio,
+  valuePosition,
+} from '../../lib/investments/portfolioValuation'
 import { usePortfolioSnapshot } from '../../lib/investments/usePortfolioSnapshot'
 import type { CurrencyOption } from './currencyPreference'
 
@@ -38,12 +45,12 @@ interface KpiCardProps {
   title: string
   value: string
   secondary?: string
-  warning?: string
+  warnings?: string[]
   trend?: 'positive' | 'negative' | 'neutral'
   loading?: boolean
 }
 
-function KpiCard({ title, value, secondary, warning, trend, loading }: KpiCardProps) {
+function KpiCard({ title, value, secondary, warnings = [], trend, loading }: KpiCardProps) {
   if (loading) {
     return (
       <div
@@ -76,12 +83,12 @@ function KpiCard({ title, value, secondary, warning, trend, loading }: KpiCardPr
         <span className={`font-mono text-2xl font-semibold tabular-nums ${valueColor}`}>{value}</span>
       </div>
       {secondary && <div className="mt-1 text-xs text-gray-400">{secondary}</div>}
-      {warning && (
-        <div className="mt-1 flex items-center gap-1 text-xs text-amber-500">
-          <AlertCircle size={12} />
+      {warnings.map((warning) => (
+        <div key={warning} className="mt-1 flex items-start gap-1 text-xs text-amber-500">
+          <AlertCircle size={12} className="mt-0.5 shrink-0" />
           <span>{warning}</span>
         </div>
-      )}
+      ))}
     </div>
   )
 }
@@ -99,15 +106,17 @@ function PortfolioBucketBreakdown({
   preferredCurrency: CurrencyOption
   fxRates: Record<string, number> | null
 }) {
-  const shouldConvert = preferredCurrency !== 'Original' && fxRates != null
+  // Shares of a whole need one currency, so mixed original currencies are compared in USD
+  const currencies = new Set(positions.map((position) => position.currency))
+  const chartCurrency =
+    preferredCurrency !== 'Original' ? preferredCurrency : currencies.size > 1 ? 'USD' : ([...currencies][0] ?? 'USD')
 
   // Bucket-level aggregation drives the legend + bottom list
   const rows = getPortfolioBucketAggregation({
     positions,
     buckets,
     assignments,
-    convertValue: (value, position) =>
-      shouldConvert ? convertAmount(value, position.currency, preferredCurrency, fxRates) : value,
+    convertValue: (value, position) => tryConvertAmount(value, position.currency, chartCurrency, fxRates),
   })
 
   const [expandedBuckets, setExpandedBuckets] = useState<Set<string>>(new Set())
@@ -129,9 +138,10 @@ function PortfolioBucketBreakdown({
   const slices = positions
     .filter(isStockLikePosition)
     .map((pos) => {
-      const raw = pos.marketValue ?? pos.quantity * pos.avgCost
-      if (raw <= 0) return null
-      const value = shouldConvert ? convertAmount(raw, pos.currency, preferredCurrency, fxRates) : raw
+      const raw = valuePosition(pos)
+      if (raw === null || raw <= 0) return null
+      const value = tryConvertAmount(raw, pos.currency, chartCurrency, fxRates)
+      if (value === null) return null
       const bucketId = assignmentBySecurity.get(getSecurityKey(pos)) ?? 'unassigned'
       return { name: pos.symbol, value, color: bucketColorById.get(bucketId) ?? '#94a3b8', bucketId }
     })
@@ -161,7 +171,9 @@ function PortfolioBucketBreakdown({
       className="rounded-xl border p-5"
       style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-sidebar)' }}
     >
-      <h3 className="mb-4 font-serif text-sm font-medium text-gray-900 dark:text-white">Portfolio by bucket</h3>
+      <h3 className="mb-4 font-serif text-sm font-medium text-gray-900 dark:text-white">
+        Portfolio by bucket{preferredCurrency === 'Original' && currencies.size > 1 ? ' (in USD)' : ''}
+      </h3>
       <ResponsiveContainer width="100%" height={260}>
         <PieChart>
           <Pie data={slices} cx="50%" cy="50%" innerRadius={55} outerRadius={75} dataKey="value">
@@ -268,27 +280,31 @@ function PerformanceCard({
   preferredCurrency,
   fxRates,
 }: {
-  snapshots: DbPortfolioSnapshot[]
+  snapshots: ValuedSnapshot[]
   preferredCurrency: CurrencyOption
   fxRates: Record<string, number> | null
 }) {
   const [range, setRange] = useState<RangeKey>('1Y')
 
-  const shouldConvert = preferredCurrency !== 'Original' && fxRates != null
+  const currency = preferredCurrency === 'Original' ? (snapshots.at(-1)?.currency ?? 'USD') : preferredCurrency
+  const toPoints = (rows: ValuedSnapshot[]): SnapshotPoint[] =>
+    filterSnapshotsByRange(
+      rows.flatMap((s) => {
+        const value = tryConvertAmount(s.totalValue, s.currency, currency, fxRates)
+        return value === null ? [] : [{ date: s.date, value }]
+      }),
+      range,
+      new Date()
+    )
 
-  const points: SnapshotPoint[] = snapshots.map((s) => ({
-    date: s.date,
-    value:
-      shouldConvert && s.currency !== preferredCurrency
-        ? convertAmount(s.totalValue, s.currency, preferredCurrency, fxRates)
-        : s.totalValue,
-  }))
-
-  const filtered = filterSnapshotsByRange(points, range, new Date())
-  const ret = computeReturn(filtered)
+  const filtered = toPoints(snapshots.filter((s) => s.coverage !== 'incomplete'))
+  const ret = computeReturn(toPoints(comparableSnapshots(snapshots)))
+  // Older totals stay on the chart, but a return across the change would be meaningless
+  const firstCurrent = snapshots.find((s) => s.valuationVersion === 2)?.date
+  const hasOlderTotals = firstCurrent !== undefined && filtered.some((point) => point.date < firstCurrent)
 
   const fmt = (v: number) => v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-  const currencyLabel = preferredCurrency === 'Original' ? '' : `${preferredCurrency} `
+  const currencyLabel = `${currency} `
 
   const returnColor =
     ret === null || ret.pct === 0
@@ -366,6 +382,12 @@ function PerformanceCard({
           </AreaChart>
         </ResponsiveContainer>
       )}
+      {hasOlderTotals && (
+        <p className="mt-2 text-xs text-gray-400">
+          Totals before {firstCurrent} could count some cash twice. They stay on the chart but are left out of the
+          return.
+        </p>
+      )}
     </div>
   )
 }
@@ -415,19 +437,11 @@ export function OverviewTab({
 
   const shouldConvert = preferredCurrency !== 'Original' && fxRates != null
 
-  // Total portfolio value: sum of positions (marketValue or qty*avgCost) + cash balances
-  const totalValue = (() => {
-    if (!positions || !accounts) return 0
-    let sum = 0
-    for (const p of positions) {
-      const v = p.marketValue ?? p.quantity * p.avgCost
-      sum += shouldConvert ? convertAmount(v, p.currency, preferredCurrency, fxRates) : v
-    }
-    for (const a of accounts) {
-      sum += shouldConvert ? convertAmount(a.cashBalance, a.currency, preferredCurrency, fxRates) : a.cashBalance
-    }
-    return sum
-  })()
+  const valuation =
+    positions && accounts
+      ? valuePortfolio({ positions, accounts, currency: preferredCurrency, fxRates, asOf: new Date() })
+      : null
+  const ratesLoading = preferredCurrency !== 'Original' && fxRates === null && fxError === null
 
   // Dividends TTM (trailing 12 months)
   const dividendsTtm = (() => {
@@ -456,15 +470,32 @@ export function OverviewTab({
 
   const fmtWithSymbol = (v: number) => `${preferredCurrency === 'Original' ? '' : preferredCurrency} ${fmt(v)}`
 
+  // Original amounts in several currencies are listed side by side, never added
+  const listByCurrency = (amount: (subtotal: CurrencySubtotal) => number) =>
+    valuation?.subtotals.map((subtotal) => `${subtotal.currency} ${fmt(amount(subtotal))}`).join(' · ') || fmt(0)
+  const totalText =
+    preferredCurrency === 'Original'
+      ? listByCurrency((subtotal) => subtotal.positions + subtotal.cash)
+      : fmtWithSymbol(valuation?.total ?? 0)
+  const cashText = `Cash: ${
+    preferredCurrency === 'Original' ? listByCurrency((subtotal) => subtotal.cash) : fmtWithSymbol(valuation?.cash ?? 0)
+  }`
+
   return (
     <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
       {/* KPI Row */}
-      <KpiCard title="Total Portfolio Value" value={fmtWithSymbol(totalValue)} loading={isLoading} />
+      <KpiCard
+        title={valuation?.complete === false ? 'Total Portfolio Value (incomplete)' : 'Total Portfolio Value'}
+        value={totalText}
+        secondary={cashText}
+        warnings={valuation?.issues.map(describeValuationIssue)}
+        loading={isLoading || ratesLoading}
+      />
       <KpiCard
         title="Dividends (TTM)"
         value={dividendsTtm !== null ? fmtWithSymbol(dividendsTtm) : '—'}
         secondary={fxLastUpdated ? `Rates updated ${new Date(fxLastUpdated).toLocaleDateString()}` : undefined}
-        warning={fxWarning ?? undefined}
+        warnings={fxWarning ? [fxWarning] : undefined}
         loading={isLoading}
       />
 

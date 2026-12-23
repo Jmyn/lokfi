@@ -7,7 +7,7 @@ import {
 import { type UnifiedTransactionRow, fetchUnifiedRows } from '../brokerage/unifiedTransactions'
 import { type DbRule, db } from '../db/db'
 import { defaultCategories } from '../db/seedCategories'
-import { computeReturn } from '../investments/portfolioPerformance'
+import { comparableSnapshots, computeReturn } from '../investments/portfolioPerformance'
 import { extractMerchant } from '../merchantDescription'
 import {
   type AskAction,
@@ -589,7 +589,7 @@ export async function analysePortfolio(filters: Pick<Filters, 'dateFrom' | 'date
     ({ date }) => (!filters.dateFrom || date >= filters.dateFrom) && (!filters.dateTo || date <= filters.dateTo)
   )
   const currency = snapshots.at(-1)?.currency
-  const points = snapshots
+  const points = comparableSnapshots(snapshots)
     .filter((snapshot) => snapshot.currency === currency && Number.isFinite(snapshot.totalValue))
     .map(({ date, totalValue }) => ({ date, value: totalValue }))
   return {

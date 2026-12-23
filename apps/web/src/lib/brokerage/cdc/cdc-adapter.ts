@@ -40,6 +40,13 @@ export function num(value: string | number | null | undefined): number {
   return Number.isFinite(n) ? n : 0
 }
 
+/** Like `num`, but a missing or unreadable value stays undefined instead of becoming zero */
+function optionalNum(value: string | number | null | undefined): number | undefined {
+  if (value === null || value === undefined || value === '') return undefined
+  const n = Number(value)
+  return Number.isFinite(n) ? n : undefined
+}
+
 /** Split an instrument pair like "BTC_USD" into base and quote */
 export function splitInstrument(pair: string): { base: string; quote: string } {
   const idx = pair.indexOf('_')
@@ -75,7 +82,7 @@ export function adaptPositionBalance(raw: CdcPositionBalance): BrokeragePosition
     quantity,
     // No cost basis from the API — filled in by the spot cost-basis engine
     avgCost: 0,
-    marketValue: num(raw.market_value),
+    marketValue: optionalNum(raw.market_value),
     identifier: isStaked ? raw.instrument_name : undefined,
     updatedAt: new Date().toISOString(),
   }
@@ -96,10 +103,10 @@ export function adaptPositionBalance(raw: CdcPositionBalance): BrokeragePosition
 export function adaptUserBalance(raw: CdcUserBalance): BrokerageAccount {
   const balances = raw.position_balances ?? []
   const usdEntry = balances.find((b) => b.instrument_name === 'USD')
-  const cashBalance = usdEntry ? num(usdEntry.market_value) : num(raw.total_cash_balance)
+  const cashBalance = optionalNum(usdEntry ? usdEntry.market_value : raw.total_cash_balance)
 
   const totalMarketValue = balances.reduce((sum, b) => sum + num(b.market_value), 0)
-  const netLiquidation = balances.length > 0 ? totalMarketValue + (usdEntry ? 0 : cashBalance) : cashBalance
+  const netLiquidation = balances.length > 0 ? totalMarketValue + (usdEntry ? 0 : (cashBalance ?? 0)) : cashBalance
 
   return {
     id: `${SOURCE}_USD`,
