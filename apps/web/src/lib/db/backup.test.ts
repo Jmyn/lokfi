@@ -32,8 +32,8 @@ const baseV5 = {
 }
 
 describe('backup helpers', () => {
-  it('uses backup version 6 for cost-basis overrides', () => {
-    expect(BACKUP_VERSION).toBe(6)
+  it('uses backup version 7 for portfolio events and observations', () => {
+    expect(BACKUP_VERSION).toBe(7)
   })
 
   it('requires portfolio bucket arrays for v4 backups', () => {

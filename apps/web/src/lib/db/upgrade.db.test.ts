@@ -1,0 +1,102 @@
+import 'fake-indexeddb/auto'
+import Dexie from 'dexie'
+import { beforeEach, describe, expect, it } from 'vitest'
+import { syntheticProfile } from '../../test/syntheticProfile'
+import { importBackupPayload, normalizeBackupForImport, validateBackupShape } from './backup'
+import { db } from './db'
+import { backUpBeforeUpgrade, isUpgradePending } from './pendingUpgrade'
+
+/** The complete schema of database version 11, as released. Do not update it with the app. */
+const V11_SCHEMA = {
+  transactions: 'id, hash, source, accountNo, date, category, manualCategory, importedAt',
+  rules: 'id, priority, category',
+  categories: 'id, name',
+  settings: 'key',
+  customParsers: 'id, headerFingerprint, name, createdAt',
+  budgets: 'id, categoryId',
+  brokeragePositions: 'id',
+  brokeragePositionExtensions: '[positionId+key], positionId',
+  brokerageTransactions: 'id, orderId, source, symbol, executedAt',
+  brokerageAccounts: 'id, source, currency',
+  brokerageSyncLog: '++id, source, category, lastSyncAt, status',
+  brokerageCredentials: 'id',
+  fxRates: '[date+base]',
+  brokerageFundDetails: 'id, source, classifiedType, symbol, businessDate',
+  portfolioBuckets: 'id, sortOrder, name',
+  portfolioBucketAssignments: 'securityKey, bucketId',
+  portfolioSnapshots: 'date',
+  costBasisOverrides: 'securityKey',
+}
+
+/** Leave a version 11 database on disk and return its rows. */
+async function createV11Database(filled = true) {
+  const old = new Dexie('lokfi')
+  old.version(11).stores(V11_SCHEMA)
+  await old.open()
+  if (filled) {
+    for (const table of old.tables) {
+      await table.bulkAdd(
+        structuredClone(syntheticProfile[table.name as keyof typeof syntheticProfile] ?? []) as unknown[]
+      )
+    }
+    await old.table('settings').add({ key: 'preferredCurrency', value: 'SGD' })
+    await old.table('fxRates').add({ date: '2026-06-01', base: 'USD', rates: { SGD: 1.3 } })
+    // Two identical entries: the version 8 clean-up must not run again on them.
+    const [entry] = syntheticProfile.brokerageFundDetails
+    await old.table('brokerageFundDetails').add({ ...entry, id: 'tiger_fund_identical' })
+  }
+  const rows = Object.fromEntries(await Promise.all(old.tables.map(async (t) => [t.name, await t.toArray()])))
+  old.close()
+  return rows as Record<string, unknown[]>
+}
+
+async function storedVersion() {
+  const stored = await new Dexie('lokfi').open()
+  stored.close()
+  return stored.verno
+}
+
+beforeEach(async () => {
+  await db.delete()
+})
+
+describe('upgrading a version 11 database', () => {
+  it('keeps every existing row exactly as it was and adds empty tables', async () => {
+    const before = await createV11Database()
+    await db.open()
+
+    expect(db.verno).toBe(12)
+    for (const table of db.tables) expect(await table.toArray(), table.name).toEqual(before[table.name] ?? [])
+    expect(db.tables.length).toBe(Object.keys(V11_SCHEMA).length + 7)
+  })
+
+  it('offers a backup first, without upgrading, that the old version can restore', async () => {
+    const before = await createV11Database()
+    expect(await isUpgradePending()).toBe(true)
+    const backup = await backUpBeforeUpgrade()
+
+    expect(await storedVersion()).toBe(11)
+    // Version 6 is the format the version 11 app reads and writes.
+    expect(backup.version).toBe(6)
+    expect(backup).not.toHaveProperty('portfolioEvents')
+    for (const [name, rows] of Object.entries(before)) {
+      if (name !== 'settings' && name !== 'fxRates') expect(backup[name as 'transactions'], name).toEqual(rows)
+    }
+
+    expect(validateBackupShape(backup)).toEqual({ valid: true })
+    await db.open()
+    await importBackupPayload(db, normalizeBackupForImport(backup as unknown as Record<string, unknown>))
+    expect(await db.brokerageFundDetails.toArray()).toEqual(before.brokerageFundDetails)
+  })
+
+  it('does not ask on a new, empty or already upgraded database', async () => {
+    expect(await isUpgradePending()).toBe(false)
+    expect(await Dexie.exists('lokfi')).toBe(false)
+    await createV11Database(false)
+    expect(await isUpgradePending()).toBe(false)
+    await db.delete()
+    await createV11Database()
+    await db.open()
+    expect(await isUpgradePending()).toBe(false)
+  })
+})

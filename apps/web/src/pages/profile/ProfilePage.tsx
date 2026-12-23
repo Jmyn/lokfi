@@ -11,6 +11,7 @@ import {
 } from '../../lib/db/backup'
 import { db } from '../../lib/db/db'
 import type { DbCustomParserProfile } from '../../lib/db/db'
+import { downloadJson } from '../../lib/downloadJson'
 
 export function ProfilePage() {
   const showWarning = useBackupWarning()
@@ -22,16 +23,7 @@ export function ProfilePage() {
   const customParsers = useLiveQuery(() => db.customParsers.orderBy('createdAt').toArray(), []) ?? []
 
   async function handleExport() {
-    const data = await buildBackupPayload(db)
-    const blob = new Blob([JSON.stringify(data, null, 2)], {
-      type: 'application/json',
-    })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = 'lokfi-backup.json'
-    a.click()
-    URL.revokeObjectURL(url)
+    downloadJson(await buildBackupPayload(db), 'lokfi-backup.json')
     await StorageManager.recordExportEvent()
   }
 
@@ -40,15 +32,7 @@ export function ProfilePage() {
   }
 
   function handleExportProfile(profile: DbCustomParserProfile) {
-    const blob = new Blob([JSON.stringify(profile, null, 2)], {
-      type: 'application/json',
-    })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `lokfi-parser-${profile.name.replace(/\s+/g, '-').toLowerCase()}.json`
-    a.click()
-    URL.revokeObjectURL(url)
+    downloadJson(profile, `lokfi-parser-${profile.name.replace(/\s+/g, '-').toLowerCase()}.json`)
   }
 
   async function handleImportBackup(e: React.ChangeEvent<HTMLInputElement>) {

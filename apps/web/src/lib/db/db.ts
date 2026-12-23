@@ -14,6 +14,15 @@ import {
   type DbPortfolioBucketAssignment,
   createDefaultPortfolioBuckets,
 } from '../investments/portfolioBuckets'
+import type {
+  DbBrokerageSyncRun,
+  DbPortfolioEvent,
+  DbPortfolioEventLink,
+  DbPortfolioEventOverride,
+  DbPortfolioObservation,
+  DbPortfolioObservationCash,
+  DbPortfolioObservationPosition,
+} from './portfolioHistory'
 import { type DbCategory, defaultCategories } from './seedCategories'
 
 export interface DbTransaction {
@@ -115,6 +124,15 @@ export class LokfiDatabase extends Dexie {
   // Manual opening cost-basis overrides (v11)
   costBasisOverrides!: Table<DbCostBasisOverride>
 
+  // Portfolio events and observations (v12)
+  brokerageSyncRuns!: Table<DbBrokerageSyncRun>
+  portfolioEvents!: Table<DbPortfolioEvent>
+  portfolioEventLinks!: Table<DbPortfolioEventLink>
+  portfolioEventOverrides!: Table<DbPortfolioEventOverride>
+  portfolioObservations!: Table<DbPortfolioObservation>
+  portfolioObservationPositions!: Table<DbPortfolioObservationPosition>
+  portfolioObservationCash!: Table<DbPortfolioObservationCash>
+
   constructor() {
     super('lokfi')
 
@@ -208,6 +226,18 @@ export class LokfiDatabase extends Dexie {
     // v11 schema (adds manual opening cost-basis overrides, keyed by security)
     this.version(11).stores({
       costBasisOverrides: 'securityKey',
+    })
+
+    // v12 schema (adds normalized events and portfolio observations). Only adds
+    // tables: existing rows are not read or rewritten by this upgrade.
+    this.version(12).stores({
+      brokerageSyncRuns: 'id, source, finishedAt',
+      portfolioEvents: 'id, source, type, securityKey, occurredAt',
+      portfolioEventLinks: '[eventId+recordTable+recordId], eventId, [recordTable+recordId]',
+      portfolioEventOverrides: 'id, eventId',
+      portfolioObservations: 'id, capturedAt, valuationDate, status',
+      portfolioObservationPositions: '[observationId+positionId], observationId, securityKey',
+      portfolioObservationCash: '[observationId+accountId], observationId',
     })
 
     // Seed default categories and portfolio buckets on initial DB creation

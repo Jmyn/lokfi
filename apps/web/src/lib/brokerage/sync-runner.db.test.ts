@@ -110,7 +110,7 @@ const BROKER_DATA = [
   'brokerageAccounts',
 ] as const
 
-/** Everything the user entered or imported themselves */
+/** What the user entered or imported, and the recorded portfolio history */
 const OWN_DATA = [
   'transactions',
   'rules',
@@ -122,6 +122,12 @@ const OWN_DATA = [
   'portfolioSnapshots',
   'costBasisOverrides',
   'brokerageCredentials',
+  'portfolioEvents',
+  'portfolioEventLinks',
+  'portfolioEventOverrides',
+  'portfolioObservations',
+  'portfolioObservationPositions',
+  'portfolioObservationCash',
 ] as const
 
 async function pick(names: readonly string[]) {
@@ -196,7 +202,7 @@ describe.each(['full', 'incremental'] as const)('%s sync', (mode) => {
     expect(await pick(BROKER_DATA)).toEqual(once)
   })
 
-  it('never touches bank data, corrections, buckets or credentials', async () => {
+  it('never touches bank data, corrections, buckets, credentials or recorded history', async () => {
     const before = await pick(OWN_DATA)
     await syncSource({ db, provider: fakeBroker(), mode })
     expect(await pick(OWN_DATA)).toEqual(before)
