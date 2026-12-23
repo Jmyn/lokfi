@@ -150,7 +150,10 @@ export class CdcProvider implements BrokerageProvider {
     const result = await this.client.execute<CdcUserBalanceResult>({
       method: 'private/user-balance',
     })
-    const balances = result?.data ?? []
+    // An empty list means "nothing held" and clears the stored holdings, so a
+    // response without balances must fail instead of looking empty.
+    if (!result?.data?.length) throw new Error('Crypto.com returned no account balances')
+    const balances = result.data
     const positionBalances = balances.flatMap((b) => b.position_balances ?? [])
     return positionBalances.map(adaptPositionBalance).filter((p): p is BrokeragePosition => p !== null)
   }

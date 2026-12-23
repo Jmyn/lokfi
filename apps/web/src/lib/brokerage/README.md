@@ -13,7 +13,8 @@ Shared infrastructure lives at the `brokerage/` root:
 
 | File | Role |
 |------|------|
-| `sync-orchestrator.ts` | Coordinates multi-category sync with retry + throttle |
+| `sync-runner.ts` | Fetches a source, then saves it in one transaction; the entry point for every sync |
+| `sync-orchestrator.ts` | Fetches the categories of a source with retry + throttle |
 | `credential-manager.ts` | AES-256-GCM encryption + PBKDF2 key derivation (app-level secret) |
 | `dexie-credential-store.ts` | Dexie-backed `CredentialStore` for encrypted blobs |
 | `dexie-sync-adapter.ts` | Dexie-backed `SyncDatabase` for positions/transactions/etc. |
@@ -136,7 +137,7 @@ export { MyProvider } from './<name>/<name>-provider'
 export type { MyProviderOptions } from './<name>/<name>-provider'
 ```
 
-No other registration is needed — consumers construct your provider directly and pass it to `SyncOrchestrator`.
+No other registration is needed — consumers construct your provider directly and pass it to `syncSource`.
 
 ### 5. Wire credentials
 
@@ -154,23 +155,28 @@ Example credential flow in the consumer:
 ```ts
 const creds = await credentialManager.retrieve('my_brokerage')
 const provider = new MyProvider({ apiKey: creds.apiKey, apiSecret: creds.apiSecret })
-const orchestrator = new SyncOrchestrator({ provider, database: dexieAdapter })
-await orchestrator.sync()
+const result = await syncSource({ db, provider, mode: 'incremental' })
 ```
 
 ## How Sync Works
 
-```
-SyncOrchestrator.sync(categories?)
-  ├─ throttle(category)      ← rate-limit per API tier
-  ├─ provider.fetch*()       ← your provider
-  ├─ db.upsert*()            ← persists to Dexie
-  └─ db.insertSyncLog()      ← audit trail (success/failure)
+All syncs go through `sync-runner.ts`. Pages never write broker data themselves.
 
-Categories fail independently — positions can succeed even if transactions fail.
+```
+syncAllSources(db)                 ← every connected source, one after the other
+  └─ syncSource({ db, provider, mode })
+       ├─ 1. fetch    SyncOrchestrator throttles, retries and isolates categories;
+       │              results stay in memory
+       ├─ 2. save     one database transaction for data, sync log and checkpoints
+       └─ 3. follow-up steps on the saved records (e.g. Crypto.com cost basis)
 ```
 
-The `SyncOrchestrator` accepts any `BrokerageProvider` — switching brokerages is just a different provider instance.
+Rules to keep:
+
+- **Never wait for the network inside a Dexie transaction.** IndexedDB commits an idle transaction, so a later failure cannot undo a delete that came before it.
+- **A category that fails keeps its stored data.** Providers must throw on a response they do not understand. An empty holdings list means "everything was sold" and clears the stored holdings.
+- **A full sync never removes history the broker did not return.** For a provider with `maxLookbackDays`, nothing stored is removed. For others, a day is replaced only if the broker returned records for that day.
+- **New work after a sync** (normalizing events, capturing a snapshot) belongs in step 3.
 
 ## Existing Implementations
 

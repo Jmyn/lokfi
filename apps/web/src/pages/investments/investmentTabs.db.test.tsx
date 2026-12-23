@@ -16,6 +16,9 @@ import { HoldingsTab } from './HoldingsTab'
  * portfolio. A changed snapshot means the user sees different numbers.
  */
 
+// The tabs print dates in the local time zone.
+process.env.TZ = 'Asia/Singapore'
+
 const tabProps = {
   preferredCurrency: 'Original' as const,
   fxRates: { USD: 1, SGD: 1.3 },

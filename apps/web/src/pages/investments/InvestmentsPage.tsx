@@ -1,20 +1,10 @@
 import { Link, useLocation, useNavigate } from '@tanstack/react-router'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { RefreshCw, Settings } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
-import {
-  CONFIGURED_SOURCES,
-  CdcProvider,
-  CredentialManager,
-  DexieCredentialStore,
-  DexieSyncAdapter,
-  SyncOrchestrator,
-  computeIncrementalSince,
-  createBrokerageProvider,
-  enrichCdcPositions,
-} from '../../lib/brokerage'
+import { useEffect, useRef, useState } from 'react'
+import { syncAllSources } from '../../lib/brokerage'
 import { SyncProgressBar } from '../../lib/brokerage/SyncProgressBar'
-import type { SyncCategoryOverrides, SyncProgress } from '../../lib/brokerage/sync-orchestrator'
+import type { SyncProgress } from '../../lib/brokerage/sync-orchestrator'
 import { db } from '../../lib/db/db'
 import { useFxRates } from '../../lib/fx/useFxRates'
 import { ClosedPositionsTab } from './ClosedPositionsTab'
@@ -27,11 +17,6 @@ import { InvestmentsTransactionsTab } from './InvestmentsTransactionsTab'
 import { OverviewTab } from './OverviewTab'
 import { SignalTab } from './SignalTab'
 import { type CurrencyOption, getPreferredCurrency, setPreferredCurrency } from './currencyPreference'
-
-/** Per-source deep-sync timestamp setting key (legacy global key: brokerage_deepSyncAt) */
-function deepSyncKey(source: string): string {
-  return source === 'tiger' ? 'brokerage_deepSyncAt' : `brokerage_deepSyncAt:${source}`
-}
 
 export function InvestmentsPage() {
   const navigate = useNavigate()
@@ -50,7 +35,6 @@ export function InvestmentsPage() {
   // Track whether auto-sync has been triggered since mount
   const autoSyncDone = useRef(false)
 
-  const credManager = useMemo(() => new CredentialManager(new DexieCredentialStore(db)), [])
   const { rates: fxRates, lastUpdated: fxLastUpdated, error: fxError } = useFxRates('USD')
 
   const hasCredentials = useLiveQuery(() => db.brokerageCredentials.count(), []) ?? 0
@@ -119,97 +103,18 @@ export function InvestmentsPage() {
     await runSync()
   }
 
-  /**
-   * Core sync runner — iterates every configured source that has stored
-   * credentials, computes its incremental `since`, and executes the sync.
-   * Sources fail independently; CDC positions are basis-enriched after
-   * the sync persists trades and fund details.
-   */
   async function runSync() {
     setSyncing(true)
     setSyncProgress([])
     try {
-      const adapter = new DexieSyncAdapter(db)
-      const synced: string[] = []
-      const sourceErrors: string[] = []
-      let anyCredentials = false
-
-      for (const source of CONFIGURED_SOURCES) {
-        const stored = await credManager.retrieve(source)
-        if (!stored) {
-          // Distinguish legacy (undecryptable) credentials from absent ones
-          const exists = await credManager.hasCredentials(source)
-          if (exists) {
-            anyCredentials = true
-            sourceErrors.push(`${source}: credentials need to be re-saved (legacy format) — go to Brokerage Settings`)
-          }
-          continue
-        }
-        anyCredentials = true
-
-        const provider = createBrokerageProvider(source, stored)
-        if (!provider) {
-          sourceErrors.push(`${source}: stored credentials are incomplete — re-save in Brokerage Settings`)
-          continue
-        }
-
-        try {
-          const since = await computeIncrementalSince(adapter, source, provider.maxLookbackDays)
-          const orchestrator = new SyncOrchestrator({
-            provider,
-            database: adapter,
-            onProgress: (p) => setSyncProgress((prev) => [...prev, p]),
-          })
-
-          // ── Periodic deep sync for fund_details ────────────────────
-          // Dividends/rewards can post days or weeks after their business
-          // date. The 14-day incremental overlap covers moderately late
-          // postings; a periodic 180-day re-scan (every 7 days) catches
-          // the rest. (For CDC, 180 days is also the API's full retention.)
-          let categoryOverrides: SyncCategoryOverrides | undefined
-          if (since !== undefined) {
-            const deepSyncSetting = await db.settings.get(deepSyncKey(source))
-            const now = Date.now()
-            const DEEP_SYNC_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000 // 7 days
-            const isDeepSyncDue = !deepSyncSetting || now - Number(deepSyncSetting.value) > DEEP_SYNC_INTERVAL_MS
-
-            if (isDeepSyncDue) {
-              const deepSince = new Date()
-              deepSince.setDate(deepSince.getDate() - 180)
-              categoryOverrides = { fund_details: deepSince }
-            }
-          }
-
-          await orchestrator.sync(undefined, since, categoryOverrides)
-
-          // Update deep sync timestamp (even if fund_details failed — will
-          // retry after the interval elapses again)
-          if (categoryOverrides) {
-            await db.settings.put({ key: deepSyncKey(source), value: String(Date.now()) })
-          }
-
-          // CDC has no API-side cost basis — recompute it from the synced
-          // ledger after every sync (deep syncs included; it's idempotent).
-          if (provider instanceof CdcProvider) {
-            await enrichCdcPositions(db, (token, date) => provider.getDailyClose(token, date))
-          }
-
-          synced.push(provider.displayName)
-        } catch (err) {
-          sourceErrors.push(`${source}: ${err instanceof Error ? err.message : 'sync failed'}`)
-        }
-      }
-
+      const { anyCredentials, synced, errors } = await syncAllSources(db, (p) =>
+        setSyncProgress((prev) => [...prev, p])
+      )
       if (!anyCredentials) {
         setError('No credentials found — go to Brokerage Settings to set up')
-        return
-      }
-      if (sourceErrors.length > 0) {
-        const msg =
-          synced.length > 0
-            ? `Partially synced (${synced.join(', ')}). Errors: ${sourceErrors.join('; ')}`
-            : sourceErrors.join('; ')
-        setError(msg)
+      } else if (errors.length > 0) {
+        const details = errors.join('; ')
+        setError(synced.length > 0 ? `Partially synced (${synced.join(', ')}). Errors: ${details}` : details)
       } else if (synced.length > 0) {
         setSuccess(`Sync completed (${synced.join(', ')})`)
       }

@@ -167,7 +167,7 @@ Once connected, Lokfi syncs:
 - Candlestick history for the Signals tab
 
 **Things to know about the Exchange API:**
-- **~6-month history.** The exchange only serves about six months of trade and ledger history. Your first sync covers the last 180 days; to build a longer record, keep syncing regularly (Lokfi accumulates history locally over time).
+- **~6-month history.** The exchange only serves about six months of trade and ledger history. Your first sync covers the last 180 days; to build a longer record, keep syncing regularly (Lokfi accumulates history locally over time). **Full Sync** refreshes the last 180 days and keeps the older history already saved in Lokfi.
 - **First sync can take a few minutes.** Trade history is rate-limited to roughly one request per second, so backfilling an active account is deliberately paced. The progress bar shows which window is being fetched.
 - **Cost basis is computed, not reported** — see the note under [Holdings](#holdings).
 - **Staking rewards and deposit/withdrawal enrichment require a proxy.** The exchange serves CORS headers for its trading, account, and ledger endpoints, but **not** for its Wallet API (deposit/withdrawal history) or Staking API (reward history). From a browser these are unreachable, so Lokfi skips them by default: staking rewards are not synced, and deposits/withdrawals come through the account ledger without their txid/fee details. The code supports enabling these endpoints when requests are routed through a same-origin proxy (`enableProxiedEndpoints`), which a self-hosted deployment can add.

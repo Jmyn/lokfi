@@ -88,7 +88,7 @@ export class TigerProvider implements BrokerageProvider {
       typeof raw,
       Array.isArray(raw)
         ? 'array'
-        : typeof raw === 'object'
+        : raw && typeof raw === 'object'
           ? `object keys=${Object.keys(raw as object).join(',')}`
           : typeof raw
     )
@@ -97,11 +97,12 @@ export class TigerProvider implements BrokerageProvider {
     let tigerPositions: TigerPosition[]
     if (Array.isArray(raw)) {
       tigerPositions = raw
-    } else if (raw && typeof raw === 'object' && 'items' in (raw as Record<string, unknown>)) {
-      tigerPositions = ((raw as Record<string, unknown>).items as TigerPosition[]) ?? []
+    } else if (Array.isArray((raw as { items?: unknown } | null)?.items)) {
+      tigerPositions = (raw as { items: TigerPosition[] }).items
     } else {
-      console.warn('[tiger-provider] Unexpected positions response shape — no positions returned')
-      tigerPositions = []
+      // An empty list means "everything sold" and clears the stored holdings,
+      // so a response that is not a list must fail instead of looking empty.
+      throw new Error('Tiger returned an unexpected positions response')
     }
 
     // Debug: log secType breakdown
@@ -260,8 +261,10 @@ export class TigerProvider implements BrokerageProvider {
         }),
       })
 
-      const pageItems = raw?.items ?? []
-      allRaw.push(...pageItems)
+      if (!Array.isArray(raw?.items)) {
+        throw new Error(`Tiger returned no data for fund details page ${page} of ${totalPageCount}`)
+      }
+      allRaw.push(...raw.items)
 
       // Delay between pages to respect rate limits (after each page except the last)
       if (page < totalPageCount) {
