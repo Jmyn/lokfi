@@ -1,4 +1,5 @@
 import {
+  AmexCreditPdfParser,
   CdcDebitParser,
   CitibankCreditPdfParser,
   CustomCsvParser,
@@ -48,6 +49,7 @@ export function ImportPage() {
     }
     r.register(new CdcDebitParser())
     // Run specific layouts before OCBC, which can match a bank mention in a transaction.
+    r.register(new AmexCreditPdfParser())
     r.register(new CitibankCreditPdfParser())
     r.register(new UobCreditPdfParser())
     r.register(new OcbcCreditPdfParser())

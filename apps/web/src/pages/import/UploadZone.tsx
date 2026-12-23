@@ -5,7 +5,7 @@ interface UploadZoneProps {
   onFilesAdded: (files: File[]) => void
 }
 
-const FORMATS = ['CDC', 'OCBC', 'UOB', 'Citibank']
+const FORMATS = ['CDC', 'OCBC', 'UOB', 'Citibank', 'Amex']
 
 export function UploadZone({ onFilesAdded }: UploadZoneProps) {
   const [isDragging, setIsDragging] = useState(false)

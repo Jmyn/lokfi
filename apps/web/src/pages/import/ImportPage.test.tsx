@@ -16,25 +16,40 @@ vi.mock('./FileStatusList', () => ({
   FileStatusList: ({ items }: { items: FileParseResult[] }) => items.map((item) => item.parserLabel).join(', '),
 }))
 
+const parsePdf = vi.hoisted(() => vi.fn())
 vi.mock('../../lib/workers/usePdfWorker', () => ({
-  usePdfWorker: () => ({
-    parsePdf: async () => `Citibank Singapore Ltd
+  usePdfWorker: () => ({ parsePdf }),
+}))
+
+it.each([
+  [
+    'Citibank Credit PDF',
+    `Citibank Singapore Ltd
 Statement Date January 08, 2026
 CITI REWARDS MASTERCARD 0000 0000 0000 1234 Payment Due Date: February 02, 2026
 DATE DESCRIPTION AMOUNT (SGD)
 TRANSACTIONS FOR CITI REWARDS MASTERCARD
 07 JAN OCBC SAMPLE MARKET 25.00
 GRAND TOTAL`,
-  }),
-}))
-
-it('auto-detects a Citibank PDF with OCBC in its transaction description', async () => {
+  ],
+  [
+    'Amex Credit PDF',
+    `americanexpress.com/sg
+Statement of Account
+Prepared for Membership Number Date
+TEST USER XXXX-XXXXXX-12345 02.01.2026
+0.00 - 0.00 + 25.00 = 25.00 25.00
+Details Foreign Spending Amount S$
+07.12.25 OCBC SAMPLE MARKET 25.00`,
+  ],
+])('auto-detects %s with OCBC in its transaction description', async (label, text) => {
+  parsePdf.mockResolvedValueOnce(text)
   const file = new File([''], 'statement.pdf', { type: 'application/pdf' })
   file.arrayBuffer = async () => new ArrayBuffer(0)
   render(<ImportPage />)
 
   fireEvent.change(screen.getByLabelText('Upload CSV or PDF files'), { target: { files: [file] } })
 
-  expect(await screen.findByText('Citibank Credit PDF')).toBeInTheDocument()
+  expect(await screen.findByText(label)).toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'Import All' })).toBeEnabled()
 })

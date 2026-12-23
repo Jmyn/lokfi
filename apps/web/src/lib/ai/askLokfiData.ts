@@ -21,6 +21,7 @@ import {
 import { accountMask, hasRecipientRequest, maskPersonalText } from './privacy'
 
 const sourceLabels: Record<string, string> = {
+  amex: 'Amex',
   citi: 'Citibank',
   citibank: 'Citibank',
   ocbc: 'OCBC',

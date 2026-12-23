@@ -30,6 +30,7 @@ interface FileStatusListProps {
 const SOURCE_LABELS: Record<string, string> = {
   'ocbc-credit': 'OCBC Credit',
   citibank: 'Citibank',
+  amex: 'Amex',
   'generic-pdf': 'Generic PDF',
   generic: 'Generic CSV',
   cdc: 'CDC Debit',
@@ -261,7 +262,14 @@ function StatusBadge({ status }: { status: FileParseStatus }) {
 }
 
 /** Labels of built-in (non-custom) parsers — used to group in the parser selector. */
-const BUILTIN_PARSER_LABELS = new Set(['CDC Debit', 'Generic CSV', 'Generic PDF', 'OCBC Credit', 'Citibank Credit PDF'])
+const BUILTIN_PARSER_LABELS = new Set([
+  'CDC Debit',
+  'Generic CSV',
+  'Generic PDF',
+  'OCBC Credit',
+  'Citibank Credit PDF',
+  'Amex Credit PDF',
+])
 
 // ─── Parser Badge with Dropdown Selector ─────────────────────────────────────
 

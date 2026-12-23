@@ -9,7 +9,7 @@ export class ParseError extends Error {
   }
 }
 
-export const PREDEFINED_SOURCES = ['generic', 'ocbc', 'dbs', 'uob', 'citibank', 'cdc', 'maybank'] as const
+export const PREDEFINED_SOURCES = ['generic', 'ocbc', 'dbs', 'uob', 'citibank', 'amex', 'cdc', 'maybank'] as const
 export type StatementSource = string
 
 export type StatementType = 'credit' | 'debit'
