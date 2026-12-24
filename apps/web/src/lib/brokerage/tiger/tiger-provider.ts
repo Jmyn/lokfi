@@ -22,6 +22,7 @@ import {
   adaptKlineBars,
   adaptOrder,
   adaptPosition,
+  adaptPrimeAsset,
   enrichTradeFundDetail,
 } from './tiger-adapter'
 import { TigerHttpClient } from './tiger-http-client'
@@ -32,13 +33,14 @@ import type {
   TigerKlineBar,
   TigerOrder,
   TigerPosition,
+  TigerPrimeAsset,
 } from './tiger-types'
 
 // A sync replaces stored records with the ones it fetched. A row that cannot be
 // read must therefore fail the fetch: leaving it out would delete its stored copy.
 
 function isReadablePosition(raw: TigerPosition | null): boolean {
-  return !!raw?.symbol && Number.isFinite(raw.position)
+  return !!raw?.symbol && (Number.isFinite(raw.positionQty) || Number.isFinite(raw.position))
 }
 
 /** An order without fills is readable: it is not a trade and gets ignored. */
@@ -59,13 +61,28 @@ function isReadableFundDetail(raw: TigerFundDetail | null): boolean {
   return !!raw?.id && !!raw.businessDate && Number.isFinite(raw.amount)
 }
 
-/** One record for the asset and one per segment, without those that carry no cash value */
-function adaptAssetWithSegments(asset: TigerAsset): BrokerageAccount[] {
-  const hasCash = ({ cashValue }: { cashValue?: number }) => typeof cashValue === 'number'
-  return [
-    ...(hasCash(asset) ? [adaptAsset(asset)] : []),
-    ...(asset.segments ?? []).filter(hasCash).map((segment) => adaptAssetSegment(segment, asset.currency)),
-  ]
+const isCurrency = (code: unknown): boolean => typeof code === 'string' && /^[A-Z]{3,5}$/.test(code)
+
+/** The overall cash must be there, or else the cash of every segment including securities */
+function isReadableAsset(raw: TigerAsset | null): raw is TigerAsset {
+  if (!raw || !isCurrency(raw.currency)) return false
+  const segments = raw.segments ?? []
+  if (!Array.isArray(segments) || !segments.every((segment) => !!segment?.category)) return false
+  if (Number.isFinite(raw.cashValue)) return true
+  return (
+    segments.some((segment) => segment.category === 'S') &&
+    segments.every((segment) => Number.isFinite(segment.cashValue))
+  )
+}
+
+/** Every segment must state its cash, and the securities segment must be there */
+function isReadablePrimeAsset(raw: TigerPrimeAsset | null): raw is TigerPrimeAsset {
+  if (!Array.isArray(raw?.segments) || !raw.segments.some((segment) => segment?.category === 'S')) return false
+  return raw.segments.every((segment) => {
+    if (!segment?.category || !isCurrency(segment.currency || 'USD')) return false
+    const balances = segment.currencyAssets?.length ? segment.currencyAssets : [{ ...segment, currency: 'USD' }]
+    return balances.every((balance) => isCurrency(balance?.currency) && Number.isFinite(balance.cashBalance))
+  })
 }
 
 /**
@@ -110,10 +127,27 @@ export class TigerProvider implements BrokerageProvider {
     })
   }
 
+  /** Tiger serves Global accounts (IDs starting with U, or DU for paper) from older endpoints */
+  private get isGlobalAccount(): boolean {
+    return /^D?U/i.test(this.account)
+  }
+
+  /**
+   * Fetch all holdings. Without a `sec_type`, Tiger returns stocks and options
+   * but not funds, so Standard accounts need a second request. If either
+   * request fails the whole fetch fails, which keeps the saved holdings.
+   */
   async fetchPositions(_onProgress?: ProviderProgress): Promise<BrokeragePosition[]> {
+    const positions = await this.fetchPositionList()
+    if (this.isGlobalAccount) return positions
+    const funds = await this.fetchPositionList({ sec_type: 'FUND' })
+    return [...new Map([...positions, ...funds].map((position) => [position.id, position])).values()]
+  }
+
+  private async fetchPositionList(filter?: { sec_type: string }): Promise<BrokeragePosition[]> {
     const raw = await this.client.execute<unknown>({
       method: 'positions',
-      bizContent: this.bizContent(),
+      bizContent: this.bizContent(filter),
     })
 
     // Debug: log response shape
@@ -353,37 +387,34 @@ export class TigerProvider implements BrokerageProvider {
   }
 
   /**
-   * Fetch cash balances. A balance Tiger did not include is left out, so the
-   * stored one is kept instead of being overwritten with zero.
+   * Fetch cash and account totals: Global accounts from `assets`, all others
+   * from `prime_assets`.
+   *
+   * The result replaces every stored balance of this broker, so an answer that
+   * may be incomplete fails instead, which keeps the stored ones.
    */
   async fetchAccount(_onProgress?: ProviderProgress): Promise<BrokerageAccount[]> {
-    // Assets response: { items: TigerAsset[] } where each item has segments[]
-    type AssetResponse = { items?: TigerAsset[] }
-    const accounts: BrokerageAccount[] = []
+    if (!this.isGlobalAccount) {
+      const prime = await this.client.execute<TigerPrimeAsset | null>({
+        method: 'prime_assets',
+        bizContent: this.bizContent({ base_currency: 'USD' }),
+      })
+      if (!isReadablePrimeAsset(prime)) throw new Error('Tiger returned incomplete account balances')
+      return adaptPrimeAsset(prime)
+    }
 
-    // Fetch standard assets
-    const standard = await this.client.execute<AssetResponse>({
+    const response = await this.client.execute<{ items?: TigerAsset[] } | null>({
       method: 'assets',
       bizContent: this.bizContent(),
     })
-
-    if (!Array.isArray(standard?.items) || standard.items.length === 0) {
-      throw new Error('Tiger returned no account balances')
+    const items = response?.items
+    if (!Array.isArray(items) || items.length === 0 || !items.every(isReadableAsset)) {
+      throw new Error('Tiger returned incomplete account balances')
     }
-    accounts.push(...standard.items.flatMap(adaptAssetWithSegments))
-
-    // Prime assets may fail if account doesn't have futures permissions
-    try {
-      const prime = await this.client.execute<AssetResponse>({
-        method: 'prime_assets',
-        bizContent: this.bizContent(),
-      })
-      accounts.push(...(prime?.items ?? []).flatMap(adaptAssetWithSegments))
-    } catch {
-      // Non-critical — prime assets unavailable
-    }
-
-    return accounts
+    return items.flatMap((item) => [
+      adaptAsset(item),
+      ...(item.segments ?? []).map((segment) => adaptAssetSegment(segment, item.currency)),
+    ])
   }
 
   /**

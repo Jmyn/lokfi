@@ -120,13 +120,13 @@ export interface BrokerageFundDetail {
 // ── Account ───────────────────────────────────────────────────────────────
 
 export interface BrokerageAccount {
-  /** Natural key: `${source}_${currency}` */
+  /** Natural key: `${source}_${currency}`, plus the segment when there is one */
   id: string
   source: BrokerageSource
   currency: string
-  /** Cash balance for this currency segment */
-  cashBalance: number
-  /** Net liquidation value for this segment */
+  /** Cash in this currency (negative = debit). Undefined when the broker did not report it, which is not zero. */
+  cashBalance?: number
+  /** The broker's total for this account or segment, all currencies included, expressed in `currency` */
   netLiquidation?: number
   /** Segment type discriminator (e.g. 'SEC' for securities, 'FUT' for futures) */
   segType?: string

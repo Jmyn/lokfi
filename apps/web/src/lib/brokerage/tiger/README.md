@@ -61,8 +61,8 @@ All endpoints are accessed via `POST https://openapi.tigerfintech.com/gateway` w
 | Positions | `positions` | `account` (in bizContent) |
 | Orders (filled) | `filled_orders` | `account`, `start_date`, `end_date` (yyyy-MM-dd) |
 | Order transactions | `order_transactions` | `account`, `id` (orderId) |
-| Account assets | `assets` | `account` |
-| Prime assets | `prime_assets` | `account` |
+| Cash and totals, Global accounts (`U…`, `DU…`) | `assets` | `account` |
+| Cash and totals, all other accounts | `prime_assets` | `account`, `base_currency` |
 | Fund details | `fund_details` | `account`, `fund_type: "ALL"`, `seg_types: ["SEC"]`, `start_date`, `end_date` |
 
 ## Rate Limits

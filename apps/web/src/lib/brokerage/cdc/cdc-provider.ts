@@ -31,6 +31,7 @@ import {
   adaptUserBalance,
   adaptWithdrawalRecord,
   dedupeTransfers,
+  isNumeric,
   num,
 } from './cdc-adapter'
 import { CdcAuthError, CdcHttpClient } from './cdc-http-client'
@@ -98,12 +99,6 @@ function sleep(ms: number): Promise<void> {
  */
 function isOptionalEndpointUnavailable(error: unknown): boolean {
   return error instanceof CdcAuthError || error instanceof TypeError
-}
-
-/** Whether a value is a number or a numeric string. `Number` alone would read blanks, `false` and `[]` as zero. */
-function isNumeric(value: unknown): boolean {
-  if (typeof value === 'string') return value.trim() !== '' && Number.isFinite(Number(value))
-  return typeof value === 'number' && Number.isFinite(value)
 }
 
 /** Short, log-friendly description distinguishing CORS/network from API errors */

@@ -1,4 +1,5 @@
 import type { BrokeragePosition } from '@lokfi/brokerage-core'
+import { valuePosition } from './portfolioValuation'
 
 export const UNASSIGNED_BUCKET_ID = 'unassigned'
 
@@ -140,7 +141,8 @@ export function getPortfolioBucketAggregation({
   positions: BrokeragePosition[]
   buckets: DbPortfolioBucket[]
   assignments: DbPortfolioBucketAssignment[]
-  convertValue: (value: number, position: BrokeragePosition) => number
+  /** Return null when the value cannot be converted; the holding is then left out */
+  convertValue: (value: number, position: BrokeragePosition) => number | null
 }): BucketAggregationRow[] {
   const bucketById = buildBucketLookup(buckets)
   const assignmentBySecurity = buildAssignmentLookup(assignments)
@@ -149,12 +151,14 @@ export function getPortfolioBucketAggregation({
   for (const position of positions) {
     if (!isStockLikePosition(position)) continue
 
-    const rawValue = position.marketValue ?? position.quantity * position.avgCost
-    if (rawValue <= 0) continue
+    const rawValue = valuePosition(position)
+    if (rawValue === null || rawValue <= 0) continue
+    const value = convertValue(rawValue, position)
+    if (value === null) continue
 
     const assignedBucketId = assignmentBySecurity.get(getSecurityKey(position))
     const bucketId = assignedBucketId && bucketById.has(assignedBucketId) ? assignedBucketId : UNASSIGNED_BUCKET_ID
-    totals.set(bucketId, (totals.get(bucketId) ?? 0) + convertValue(rawValue, position))
+    totals.set(bucketId, (totals.get(bucketId) ?? 0) + value)
   }
 
   const totalValue = [...totals.values()].reduce((sum, value) => sum + value, 0)

@@ -325,6 +325,20 @@ describe('CdcProvider balances', () => {
     await expect(answering(balance).fetchPositions()).rejects.toThrow('incomplete account balances')
   })
 
+  it.each(['', ' ', '\t', 'abc', false, [], null, undefined])(
+    'keeps a holding whose market value is %j but leaves the value missing',
+    async (market_value) => {
+      const [position] = await answering({ position_balances: [{ ...holding, market_value }] }).fetchPositions()
+      expect(position).toMatchObject({ quantity: 0.5 })
+      expect(position?.marketValue).toBeUndefined()
+    }
+  )
+
+  it.each([0, '0'])('accepts the market value %j', async (market_value) => {
+    const [position] = await answering({ position_balances: [{ ...holding, market_value }] }).fetchPositions()
+    expect(position?.marketValue).toBe(0)
+  })
+
   it('rejects a missing cash balance instead of reporting zero', async () => {
     await expect(answering({ position_balances: [holding] }).fetchAccount()).rejects.toThrow('cash balance')
     await expect(

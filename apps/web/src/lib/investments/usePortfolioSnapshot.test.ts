@@ -1,34 +1,46 @@
 import type { BrokerageAccount, BrokeragePosition } from '@lokfi/brokerage-core'
 import { describe, expect, it } from 'vitest'
-import { computePortfolioTotalValue } from './usePortfolioSnapshot'
+import { buildPortfolioSnapshot } from './usePortfolioSnapshot'
 
-const pos = (currency: string, marketValue: number): BrokeragePosition =>
-  ({ currency, marketValue, quantity: 0, avgCost: 0 }) as unknown as BrokeragePosition
-
-const acc = (currency: string, cashBalance: number): BrokerageAccount =>
-  ({ currency, cashBalance }) as unknown as BrokerageAccount
-
+const now = new Date('2026-12-23T12:00:00.000Z')
+const pos = (currency: string, marketValue?: number): BrokeragePosition => ({
+  id: currency,
+  source: 'tiger',
+  symbol: 'DEMO',
+  currency,
+  marketValue,
+  quantity: 10,
+  avgCost: 50,
+  updatedAt: now.toISOString(),
+})
+const acc = (currency: string, cashBalance: number): BrokerageAccount => ({
+  id: currency,
+  source: 'tiger',
+  currency,
+  cashBalance,
+  updatedAt: now.toISOString(),
+})
 const rates = { SGD: 1.35, USD: 1 }
 
-describe('computePortfolioTotalValue', () => {
-  it('sums position market values without conversion when Original', () => {
-    const result = computePortfolioTotalValue([pos('USD', 1000), pos('SGD', 500)], [], 'Original', rates)
-    expect(result).toBeCloseTo(1500, 5)
+describe('buildPortfolioSnapshot', () => {
+  it('converts positions and cash to the preferred currency', () => {
+    const row = buildPortfolioSnapshot([pos('USD', 1000), pos('SGD', 500)], [acc('USD', 200)], 'SGD', rates, now)
+    expect(row).toMatchObject({ date: '2026-12-23', currency: 'SGD', coverage: 'complete', valuationVersion: 2 })
+    expect(row?.totalValue).toBeCloseTo(1000 * 1.35 + 500 + 200 * 1.35, 2)
   })
 
-  it('converts positions and accounts to preferred currency', () => {
-    // 1000 USD → 1350 SGD, 500 SGD stays 500 SGD, 200 USD cash → 270 SGD
-    const result = computePortfolioTotalValue([pos('USD', 1000), pos('SGD', 500)], [acc('USD', 200)], 'SGD', rates)
-    expect(result).toBeCloseTo(1000 * 1.35 + 500 + 200 * 1.35, 2)
+  it('marks a partial total as incomplete and never uses cost', () => {
+    const row = buildPortfolioSnapshot([pos('SGD')], [acc('SGD', 5)], 'SGD', rates, now)
+    expect(row).toMatchObject({ totalValue: 5, coverage: 'incomplete' })
   })
 
-  it('falls back to quantity * avgCost when marketValue is null', () => {
-    const position = { currency: 'USD', marketValue: null, quantity: 10, avgCost: 50 } as unknown as BrokeragePosition
-    const result = computePortfolioTotalValue([position], [], 'Original', null)
-    expect(result).toBeCloseTo(500, 5)
+  it('records nothing for original currencies, an empty profile or rates that have not loaded', () => {
+    expect(buildPortfolioSnapshot([pos('USD', 1)], [acc('USD', 1)], 'Original', rates, now)).toBeNull()
+    expect(buildPortfolioSnapshot([], [], 'SGD', rates, now)).toBeNull()
+    expect(buildPortfolioSnapshot([pos('USD', 1)], [acc('USD', 1)], 'SGD', null, now)).toBeNull()
   })
 
-  it('returns 0 for empty positions and accounts', () => {
-    expect(computePortfolioTotalValue([], [], 'SGD', rates)).toBe(0)
+  it('does not need rates when everything is already in the preferred currency', () => {
+    expect(buildPortfolioSnapshot([pos('SGD', 1)], [acc('SGD', 1)], 'SGD', null, now)?.totalValue).toBe(2)
   })
 })

@@ -39,6 +39,11 @@ describe('fetchPositions rows', () => {
   )
 })
 
+it('accepts a holding that only has the newer quantity field', async () => {
+  const [holding] = await providerAnswering(() => [{ symbol: 'AAA', positionQty: 0.5 }]).fetchPositions()
+  expect(holding.quantity).toBe(0.5)
+})
+
 describe('fetchTransactions', () => {
   const yesterday = new Date(Date.now() - 86_400_000)
   const order = { id: 1, symbol: 'AAA', secType: 'STK', action: 'BUY', currency: 'USD', status: 'Filled' }
@@ -85,24 +90,6 @@ describe('fetchTransactions', () => {
         : { items: [filled], nextPageToken: 'next' }
     )
     expect((await provider.fetchTransactions(yesterday)).map((t) => t.price)).toEqual([10, 11])
-  })
-})
-
-describe('fetchAccount', () => {
-  const answering = (assets: unknown, prime: unknown = {}) =>
-    providerAnswering(({ method }) => (method === 'assets' ? assets : prime))
-
-  it.each([[null], [{}], [{ items: null }], [{ items: [] }]])('rejects %j', async (response) => {
-    await expect(answering(response).fetchAccount()).rejects.toThrow('no account balances')
-  })
-
-  it('leaves out balances without a cash value instead of reporting zero', async () => {
-    const segments = [
-      { category: 'S', cashValue: 0 },
-      { category: 'C', netLiquidation: 5 },
-    ]
-    const accounts = await answering({ items: [{ currency: 'USD', segments }] }).fetchAccount()
-    expect(accounts.map((a) => [a.id, a.cashBalance])).toEqual([['tiger_USD_S', 0]])
   })
 })
 
