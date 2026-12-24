@@ -92,11 +92,14 @@ export interface EffectiveEvent extends DbPortfolioEvent {
   override?: DbPortfolioEventOverride
   /** The event before corrections */
   original: DbPortfolioEvent
-  records: Array<
-    | { recordTable: 'brokerageTransactions'; record: BrokerageTransaction }
-    | { recordTable: 'brokerageFundDetails'; record: BrokerageFundDetail }
-  >
+  records: EventRecord[]
+  /** Records of other events that may belong to this one, which is an open question */
+  candidates: EventRecord[]
 }
+
+export type EventRecord =
+  | { recordTable: 'brokerageTransactions'; record: BrokerageTransaction }
+  | { recordTable: 'brokerageFundDetails'; record: BrokerageFundDetail }
 
 export interface PortfolioEvents {
   /** Newest first */
@@ -155,17 +158,17 @@ export function applyOverrides(
 
   const fillById = new Map(fills.map((row) => [row.id, row]))
   const detailById = new Map(details.map((row) => [row.id, row]))
-  const recordsOf = new Map<string, EffectiveEvent['records']>()
-  for (const { eventId, recordTable, recordId } of links) {
-    const list = recordsOf.get(eventId) ?? []
-    recordsOf.set(eventId, list)
+  const recordOf = ({ recordTable, recordId }: RecordRef): EventRecord[] => {
     if (recordTable === 'brokerageTransactions') {
       const record = fillById.get(recordId)
-      if (record) list.push({ recordTable, record })
-    } else {
-      const record = detailById.get(recordId)
-      if (record) list.push({ recordTable, record })
+      return record ? [{ recordTable, record }] : []
     }
+    const record = detailById.get(recordId)
+    return record ? [{ recordTable, record }] : []
+  }
+  const recordsOf = new Map<string, EventRecord[]>()
+  for (const link of links) {
+    recordsOf.set(link.eventId, [...(recordsOf.get(link.eventId) ?? []), ...recordOf(link)])
   }
 
   const effective = events.map((event): EffectiveEvent => {
@@ -182,6 +185,7 @@ export function applyOverrides(
       override,
       original: event,
       records: recordsOf.get(event.id) ?? [],
+      candidates: (review ?? []).flatMap(({ record }) => (record ? recordOf(record) : [])),
     }
   })
   effective.sort((a, b) => b.occurredAt.localeCompare(a.occurredAt) || a.id.localeCompare(b.id))

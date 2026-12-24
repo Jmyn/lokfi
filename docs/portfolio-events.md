@@ -27,7 +27,7 @@ The cash ledger is the authority on cash, and the filled orders on units.
 1. A fill matches a ledger trade with the same symbol, side and currency, at most one day apart, whose amount agrees with quantity x price x multiplier, with or without the commission. Amount and date alone never match.
 2. Several entries can add up to one fill, and one entry to several fills. An option combination is matched with the entries of its legs, bought and sold, which add up to its net price. Its units are left out of the balance check, because the record does not name the legs.
 3. The commission in a fill is never added to a ledger amount. If the ledger amount already contains it, it is reported as `fees`. Fee entries of the same symbol and day join the trade when only one trade fits; otherwise they stay separate events.
-4. An entry with the right amount that is two to five days apart matches too, if no other fill or entry could take its place. Otherwise, a fill and an entry that are up to five days apart are a question for the user. Until it is answered, only the ledger entry counts as cash.
+4. An entry with the right amount that is two to five days apart matches too, if no other fill or entry could take its place. Otherwise, a fill and an entry that are up to five days apart are a question for the user. Until it is answered, only the ledger entry counts as cash. If several entries within a day can belong to this fill only, and together do not exceed its amount, they are part of the same question. Once the user joins them, a repeat of these entries that fills the exact gap belongs to the trade too.
 5. A fill without an entry gets an estimated amount. It becomes a question once the ledger covers three more days.
 6. An assignment or exercise is paired with a share trade at the strike price within three days, if exactly one contract and trade fit.
 7. An option trade at price 0 without a fee moves no cash. If one share trade in the same currency within three days fits its strike and size exactly, it is an assignment or exercise. If several fit, or the trade also fits another option, it is a question. If none fits, it expired, provided the contract was at its expiry.
@@ -42,7 +42,7 @@ Fills carry their price and fee, so they are the authority. Journal entries of t
 
 ## Questions
 
-`groupQuestions` puts events with the same broker, type and question into one group. One answer covers the whole group: it is stored as one override per event with a shared `batchId`, in one transaction, and undone the same way.
+`groupQuestions` puts events with the same broker, type and question into one group. `reviewQuestions.ts` holds the wording. A fill whose cash does not add up is always answered on its own, because the amounts differ. For other questions one answer covers the whole group: it is stored as one override per event with a shared `batchId`, in one transaction, and undone the same way.
 
 ## Balance check
 

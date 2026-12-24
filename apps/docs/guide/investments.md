@@ -75,7 +75,8 @@ The Signals tab shows a **9 Sig Lite** indicator for TQQQ (3x leveraged Nasdaq) 
 
 Brokers describe one trade in several records: the trade itself, the cash that left your account and the fees. Lokfi puts these together so each trade, payment and transfer counts once. The **Review** tab lists what it could not settle, and the number on the tab tells you how many questions are open.
 
-- **Events to review** — Each one says what is unclear and shows the broker's records behind it. Confirm it, choose between the options, or use **Edit** to set the type, units or cash amount. Events with the same question are shown as one group, so one answer covers them all. Use **Show events** to look at them one by one.
+- **Events to review** — Each one asks a question, shows what Lokfi found and says what each answer changes. Choose an answer, or use **Edit** to set the type, units or cash amount. Events with the same question are shown as one group, and one answer usually covers them all. Use **Show events** to look at them one by one.
+- **Trades and cash that do not add up** — Compare what the trade should be worth with the cash entries below it. If **Cash not found** is shown, run a Full Sync first, because older versions of Lokfi did not store every entry. These are always answered one by one.
 - **Answered** — Everything you confirmed or changed. **Undo** goes back to what the broker sent, and an answer for a whole group can be undone at once. Answers are kept when you sync, run a Full Sync or restore a backup, and your broker's records are never changed.
 - **Balance check** — Takes your cash and units from an earlier snapshot, adds every event since, and compares the result with what the broker reports now. An unexplained difference usually means an entry is missing or was classified wrongly. It needs two complete snapshots.
 

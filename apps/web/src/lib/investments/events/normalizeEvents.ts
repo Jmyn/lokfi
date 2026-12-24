@@ -18,7 +18,7 @@ import { parseOcc, tradeDate } from '../exportPortfolioActivity'
 import { recordFinder, refId } from './eventRecords'
 
 /** Increase when the rules change, so stored events are rebuilt */
-export const EVENT_RULES_VERSION = 4
+export const EVENT_RULES_VERSION = 5
 
 export interface EventInput {
   transactions: BrokerageTransaction[]
@@ -299,6 +299,12 @@ interface FillFacts {
   tolerance: number
 }
 
+/** Price of all units before fees, without sign. Missing if the contract size is not known. */
+export function valueOfFill({ secType, quantity, price }: BrokerageTransaction): number | undefined {
+  const multiplier = multiplierOf(secType)
+  return multiplier === undefined ? undefined : quantity * multiplier * price
+}
+
 function fillFacts(fill: BrokerageTransaction): FillFacts {
   const multiplier = multiplierOf(fill.secType)
   const units = multiplier === undefined ? 0 : fill.quantity * multiplier
@@ -308,7 +314,7 @@ function fillFacts(fill: BrokerageTransaction): FillFacts {
     dates,
     days: dates.map(dayNumber),
     names: [compact(fill.symbol), compact(fill.identifier)],
-    gross: multiplier === undefined ? undefined : units * fill.price,
+    gross: valueOfFill(fill),
     tolerance: Math.max(CENT, units * 0.005),
   }
 }
@@ -358,6 +364,22 @@ function findSplit<T>(rows: T[], amountOf: (row: T) => number, target: number, t
   return best
 }
 
+/** The repeats that fill the exact gap between a fill and the entries it already has */
+function missingRepeats({ fill, gross, tolerance }: FillFacts, group: Posting[], repeats: Posting[]): Posting[] {
+  if (gross === undefined || fill.secType === 'MLEG') return []
+  const amountOf = (posting: Posting) => Math.abs(posting.detail.amount)
+  const found = group.reduce((sum, posting) => sum + amountOf(posting), 0)
+  const signedFee = (fill.action === 'BUY' ? 1 : -1) * (fill.commission ?? 0)
+  for (const target of [gross, gross + signedFee]) {
+    const gap = target - found
+    if (gap <= tolerance) return []
+    const one = repeats.find((posting) => Math.abs(amountOf(posting) - gap) <= tolerance)
+    const picked = one ? [one] : findSplit(repeats, amountOf, gap, tolerance)
+    if (picked) return picked
+  }
+  return []
+}
+
 function ledgerEvents(fills: BrokerageTransaction[], details: BrokerageFundDetail[], decisions: Decisions): Draft[] {
   const facts = fills.map(fillFacts)
   /** Without the repeats of an entry that the user counts once: nothing may use those. */
@@ -387,7 +409,10 @@ function ledgerEvents(fills: BrokerageTransaction[], details: BrokerageFundDetai
   for (const { fillId, cashIds } of decisions.sameTrade) {
     const fact = facts.find((f) => f.fill.id === fillId)
     const group = postings.filter((p) => openPostings.has(p) && !p.isRepeat && cashIds.includes(p.id))
-    if (fact && openFills.has(fact) && group.length > 0) match(fact, group)
+    if (!fact || !openFills.has(fact) || group.length === 0) continue
+    // The answer says which entries belong to the trade. Their repeats do too if they complete the amount.
+    const repeats = postings.filter((p) => openPostings.has(p) && p.isRepeat && cashIds.includes(p.detail.id))
+    match(fact, [...group, ...missingRepeats(fact, group, repeats)])
   }
 
   const isSeparate = (fact: FillFacts, posting: Posting) =>
@@ -508,6 +533,22 @@ function ledgerEvents(fills: BrokerageTransaction[], details: BrokerageFundDetai
     amountGap(fact, posting.detail.amount) <= fact.tolerance &&
     !isSeparate(fact, posting)
 
+  /** More entries that only this fill can explain, as long as they do not exceed its amount */
+  const otherParts = (fact: FillFacts, first: Posting): Posting[] => {
+    if (fact.gross === undefined || isCombination(fact)) return []
+    const limit = fact.gross + (fact.fill.commission ?? 0) + fact.tolerance
+    let sum = Math.abs(first.detail.amount)
+    return [...openPostings]
+      .filter((p) => p !== first && !p.isRepeat && !possibleFill.has(p) && mayMatch(fact, p, MATCH_DAYS))
+      .filter((p) => ![...openFills].some((other) => other !== fact && mayMatch(other, p, POSSIBLE_MATCH_DAYS)))
+      .sort((a, b) => Math.abs(b.detail.amount) - Math.abs(a.detail.amount) || byId(a, b))
+      .filter((p) => {
+        const fits = sum + Math.abs(p.detail.amount) <= limit
+        if (fits) sum += Math.abs(p.detail.amount)
+        return fits
+      })
+  }
+
   for (const fact of facts) {
     const { fill, gross } = fact
     const commission = fill.commission
@@ -572,8 +613,10 @@ function ledgerEvents(fills: BrokerageTransaction[], details: BrokerageFundDetai
         .sort((a, b) => amountGap(fact, a.detail.amount) - amountGap(fact, b.detail.amount) || byId(a, b))[0]
       if (rival) {
         // Both would count the same cash, so only the ledger entry does until this is settled.
-        possibleFill.add(rival)
-        flag(draft, { kind: 'possible_same_trade', record: cashRef(rival.detail) })
+        for (const part of [rival, ...otherParts(fact, rival)]) {
+          possibleFill.add(part)
+          flag(draft, { kind: 'possible_same_trade', record: cashRef(part.detail) })
+        }
         continue
       }
       const canEstimate = gross !== undefined
