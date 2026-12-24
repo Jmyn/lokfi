@@ -22,6 +22,7 @@ function balanceCents(amount: string, credit?: string): number {
 
 export class UobCreditPdfParser implements StatementParser {
   readonly label = 'UOB Credit PDF'
+  readonly format = 'pdf'
 
   detect(rawText: string): boolean {
     return this.matchesLayout(normalize(rawText))
