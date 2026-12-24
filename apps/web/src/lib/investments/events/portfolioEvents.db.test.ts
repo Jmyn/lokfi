@@ -223,6 +223,14 @@ describe('corrections', () => {
   })
 })
 
+it('completes a trade from a repeat that an older version did not store', async () => {
+  const half = entry('h', 'Trade', -500)
+  await sync(FILLS, [half])
+  expect((await event('trade:tiger_1')).review).toMatchObject([{ kind: 'possible_same_trade' }])
+  await sync(FILLS, [{ ...half, repeatIds: ['tiger_fund_h2'] }], 'full')
+  expect(await event('trade:tiger_1')).toMatchObject({ netAmount: -1000, review: undefined })
+})
+
 it('settles many equal questions in one step and undoes them together', async () => {
   const count = 300
   const day = (i: number) => new Date(Date.UTC(1980, 0, 1) + i * 10 * 86_400_000).toISOString()

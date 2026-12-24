@@ -18,7 +18,7 @@ import { parseOcc, tradeDate } from '../exportPortfolioActivity'
 import { recordFinder, refId } from './eventRecords'
 
 /** Increase when the rules change, so stored events are rebuilt */
-export const EVENT_RULES_VERSION = 3
+export const EVENT_RULES_VERSION = 4
 
 export interface EventInput {
   transactions: BrokerageTransaction[]
@@ -42,6 +42,8 @@ const SAME_MOMENT_MS = 5000
 const CENT = 0.02
 const OPTION_MULTIPLIER = 100
 const MAX_SPLIT_POSTINGS = 12
+/** So many trades must agree before identical entries of a broker are no longer a question */
+const MIN_REPEAT_EVIDENCE = 3
 
 const OPTION_TYPES = new Set<SecurityType | undefined>(['OPT', 'FOP'])
 
@@ -98,6 +100,7 @@ interface Decisions {
   /** Records in such a pair: asking next why they have no partner would repeat the question */
   settled: Set<string>
   countAll: Set<string>
+  countOnce: Set<string>
 }
 
 function readDecisions(
@@ -106,13 +109,21 @@ function readDecisions(
   details: BrokerageFundDetail[]
 ): Decisions {
   const find = recordFinder(fills, details)
-  const decisions: Decisions = { sameTrade: [], separate: new Set(), settled: new Set(), countAll: new Set() }
-  for (const { decision, records = [] } of overrides) {
-    if (!decision) continue
+  const decisions: Decisions = {
+    sameTrade: [],
+    separate: new Set(),
+    settled: new Set(),
+    countAll: new Set(),
+    countOnce: new Set(),
+  }
+  for (const { decision, reviewed, records = [] } of overrides) {
+    const countsOnce = !decision && reviewed?.includes('repeated_entry')
+    if (!decision && !countsOnce) continue
     const found = records.map(find).filter((ref): ref is RecordRef => ref !== undefined)
     const fillId = found.find((ref) => ref.recordTable === 'brokerageTransactions')?.recordId
     const cashIds = found.filter((ref) => ref.recordTable === 'brokerageFundDetails').map((ref) => ref.recordId)
-    if (decision === 'count_all') for (const id of cashIds) decisions.countAll.add(id)
+    if (countsOnce) for (const id of cashIds) decisions.countOnce.add(id)
+    else if (decision === 'count_all') for (const id of cashIds) decisions.countAll.add(id)
     else if (fillId && cashIds.length > 0) {
       if (decision === 'same_trade') decisions.sameTrade.push({ fillId, cashIds })
       else {
@@ -161,6 +172,52 @@ function feesAndTaxes(type: PortfolioEventType, amount: number): Pick<DbPortfoli
   return {}
 }
 
+/**
+ * Units per USD, only good enough to tell which legs of one day belong
+ * together. Never used as a rate or shown.
+ */
+const ROUGH_USD_RATES: Record<string, number> = { USD: 1, SGD: 1.33, HKD: 7.8, CNH: 7, CNY: 7, AUD: 1.5, EUR: 0.92 }
+
+interface Leg {
+  draft: Draft
+  unit: string
+  /** Without sign */
+  size: number
+}
+
+function isPlausible(from: Leg, to: Leg): boolean {
+  const [a, b] = [ROUGH_USD_RATES[from.unit], ROUGH_USD_RATES[to.unit]]
+  if (!a || !b) return true
+  return Math.abs(to.size / from.size / (b / a) - 1) <= 0.2
+}
+
+/**
+ * Received legs in the order of the paid ones, or undefined unless exactly one
+ * way to pair them has plausible rates that agree for the same two currencies.
+ */
+function matchLegs(paid: Leg[], received: Leg[]): Leg[] | undefined {
+  if (paid.length !== received.length || paid.length > 5) return undefined
+  const found: Leg[][] = []
+  const visit = (chosen: Leg[]) => {
+    const from = paid[chosen.length]
+    if (!from) {
+      found.push(chosen)
+      return
+    }
+    for (const to of received) {
+      if (chosen.includes(to) || to.unit === from.unit || !isPlausible(from, to)) continue
+      const agrees = chosen.every((other, i) => {
+        if (other.unit !== to.unit || paid[i].unit !== from.unit) return true
+        const [x, y] = [other.size / paid[i].size, to.size / from.size]
+        return Math.max(x, y) <= Math.min(x, y) * 1.02
+      })
+      if (agrees) visit([...chosen, to])
+    }
+  }
+  visit([])
+  return found.length === 1 ? found[0] : undefined
+}
+
 /** Join the two sides of each conversion, or mark a side that has no clear partner. */
 function pairConversions(drafts: Draft[], sameTime: (a: string, b: string) => boolean): void {
   const legs = drafts.filter(({ event }) => event.type === 'CURRENCY_EXCHANGE')
@@ -171,27 +228,36 @@ function pairConversions(drafts: Draft[], sameTime: (a: string, b: string) => bo
   for (const leg of legs) {
     if (!open.has(leg)) continue
     const together = [...open].filter((other) => sameTime(leg.event.occurredAt, other.event.occurredAt))
-    const units = [...new Set(together.map(unitOf))]
-    const paid = together.filter((d) => amountOf(d) < 0).sort((a, b) => amountOf(a) - amountOf(b))
-    const received = together.filter((d) => amountOf(d) > 0).sort((a, b) => amountOf(b) - amountOf(a))
-    const rates = paid.map((d, i) => (received[i] ? amountOf(received[i]) / -amountOf(d) : Number.NaN))
-    // Several conversions on one day pair up by size, provided they agree on a rate.
-    const clear =
-      units.length === 2 &&
-      new Set(paid.map(unitOf)).size === 1 &&
-      new Set(received.map(unitOf)).size === 1 &&
+    const side = (sign: number) =>
+      together
+        .filter((d) => amountOf(d) * sign > 0)
+        .map((draft): Leg => ({ draft, unit: unitOf(draft), size: Math.abs(amountOf(draft)) }))
+        .sort((a, b) => b.size - a.size)
+    const [paid, received] = [side(-1), side(1)]
+    const rates = paid.map(({ size }, i) => (received[i]?.size ?? Number.NaN) / size)
+    // Several conversions between the same currencies pair up by size, provided they agree on a rate.
+    const sameCurrencies =
+      new Set(paid.map(({ unit }) => unit)).size === 1 &&
+      new Set(received.map(({ unit }) => unit)).size === 1 &&
+      paid[0].unit !== received[0].unit &&
       paid.length === received.length &&
       Math.max(...rates) <= Math.min(...rates) * 1.02
+    const partners =
+      paid.length + received.length < together.length
+        ? undefined
+        : sameCurrencies
+          ? received
+          : matchLegs(paid, received)
     for (const draft of together) open.delete(draft)
-    if (!clear) {
+    if (!partners || partners.length === 0) {
       for (const draft of together) flag(draft, { kind: 'unpaired_conversion' })
       continue
     }
     paid.forEach((from, i) => {
-      const to = received[i]
-      const groupId = from.event.id
-      Object.assign(from.event, { groupId, fxRate: rates[i] })
-      Object.assign(to.event, { groupId, fxRate: 1 / rates[i] })
+      const to = partners[i]
+      const groupId = from.draft.event.id
+      Object.assign(from.draft.event, { groupId, fxRate: to.size / from.size })
+      Object.assign(to.draft.event, { groupId, fxRate: from.size / to.size })
     })
   }
 }
@@ -207,7 +273,7 @@ function segmentOf(secType: SecurityType | undefined): string {
 }
 
 function multiplierOf(secType: SecurityType | undefined): number | undefined {
-  if (secType === 'OPT') return OPTION_MULTIPLIER
+  if (secType === 'OPT' || secType === 'MLEG') return OPTION_MULTIPLIER
   // The contract size of a future is not in the record.
   return secType === 'FUT' || secType === 'FOP' ? undefined : 1
 }
@@ -278,9 +344,11 @@ const compact = (text: string | undefined) => text?.replace(/\s+/g, '').toUpperC
 /** An option entry may name the underlying or the whole contract. */
 const sameInstrument = ({ names }: FillFacts, { name }: Posting) => !!name && names.includes(name)
 
-/** The smallest group of at least two rows whose amounts add up, or undefined. */
+/** All rows if their amounts add up, or else the smallest group of at least two that does. */
 function findSplit<T>(rows: T[], amountOf: (row: T) => number, target: number, tolerance: number): T[] | undefined {
-  if (rows.length < 2 || rows.length > MAX_SPLIT_POSTINGS) return undefined
+  if (rows.length < 2) return undefined
+  if (Math.abs(rows.reduce((sum, row) => sum + amountOf(row), 0) - target) <= tolerance) return rows
+  if (rows.length > MAX_SPLIT_POSTINGS) return undefined
   let best: T[] | undefined
   for (let mask = 1; mask < 1 << rows.length; mask++) {
     const picked = rows.filter((_, i) => mask & (1 << i))
@@ -326,9 +394,10 @@ function ledgerEvents(fills: BrokerageTransaction[], details: BrokerageFundDetai
     !decisions.separate.has(`${fact.fill.id}|${posting.detail.id}`)
 
   // One entry per fill, closest first. Equal trades pair off one to one.
+  const isCombination = ({ fill }: FillFacts) => fill.secType === 'MLEG'
   const pairs = [...openFills].flatMap((fact) =>
     postings
-      .filter((posting) => mayMatch(fact, posting, MATCH_DAYS))
+      .filter((posting) => !isCombination(fact) && mayMatch(fact, posting, MATCH_DAYS))
       .map((posting) => ({
         fact,
         posting,
@@ -344,13 +413,24 @@ function ledgerEvents(fills: BrokerageTransaction[], details: BrokerageFundDetai
 
   // Several entries for one fill.
   for (const fact of [...openFills]) {
-    const candidates = [...openPostings].filter((p) => !p.isRepeat && mayMatch(fact, p, MATCH_DAYS))
-    const amountOf = (posting: Posting) => Math.abs(posting.detail.amount)
     const { gross, tolerance, fill } = fact
     if (gross === undefined) continue
+    if (isCombination(fact)) {
+      // The ledger has one entry for each leg, bought or sold, which together make the net price.
+      const legs = [...openPostings].filter(
+        (p) => sameInstrument(fact, p) && p.detail.currency === fill.currency && dayGap(fact, p) <= MATCH_DAYS
+      )
+      const split = findSplit(legs, (p) => p.detail.amount, fill.action === 'BUY' ? -gross : gross, tolerance)
+      if (split) match(fact, split)
+      continue
+    }
+    const candidates = [...openPostings].filter((p) => mayMatch(fact, p, MATCH_DAYS))
+    const amountOf = (posting: Posting) => Math.abs(posting.detail.amount)
     const signedFee = (fill.action === 'BUY' ? 1 : -1) * (fill.commission ?? 0)
-    const split =
-      findSplit(candidates, amountOf, gross, tolerance) ?? findSplit(candidates, amountOf, gross + signedFee, tolerance)
+    const splitOf = (rows: Posting[]) =>
+      findSplit(rows, amountOf, gross, tolerance) ?? findSplit(rows, amountOf, gross + signedFee, tolerance)
+    // Repeats are used only if the amount needs them, which also shows that they are real.
+    const split = splitOf(candidates.filter((p) => !p.isRepeat)) ?? splitOf(candidates)
     if (split) match(fact, split)
   }
 
@@ -367,6 +447,31 @@ function ledgerEvents(fills: BrokerageTransaction[], details: BrokerageFundDetai
       shared.set(fact.fill.id, posting)
     }
   }
+
+  // An equal amount booked some days later or earlier, if it is clear which entry belongs to which fill.
+  const fitsLate = (fact: FillFacts, posting: Posting) =>
+    !isCombination(fact) &&
+    !posting.isRepeat &&
+    mayMatch(fact, posting, POSSIBLE_MATCH_DAYS) &&
+    amountGap(fact, posting.detail.amount) <= fact.tolerance
+  for (const fact of [...openFills]) {
+    if (!openFills.has(fact)) continue
+    const entries = [...openPostings].filter((p) => fitsLate(fact, p)).sort((a, b) => a.day - b.day || byId(a, b))
+    const equal = [...openFills]
+      .filter((other) => entries.some((p) => fitsLate(other, p)))
+      .sort((a, b) => a.days[0] - b.days[0] || byId(a.fill, b.fill))
+    if (entries.length === equal.length && equal.every((other) => entries.every((p) => fitsLate(other, p))))
+      equal.forEach((other, i) => match(other, [entries[i]]))
+  }
+
+  // Trades tell whether identical entries are real: a fill needs them, or is complete without them.
+  const repeats = postings.filter((p) => p.isRepeat)
+  const needed = repeats.filter((p) => !openPostings.has(p)).length
+  const spare = repeats.filter(
+    (p) => openPostings.has(p) && !postings.some((q) => q.detail === p.detail && !q.isRepeat && openPostings.has(q))
+  ).length
+  const areReal = needed >= MIN_REPEAT_EVIDENCE && spare === 0
+  const areCopies = spare >= MIN_REPEAT_EVIDENCE && needed === 0
 
   // 2. Build one event for each fill.
   const drafts: Draft[] = []
@@ -494,7 +599,7 @@ function ledgerEvents(fills: BrokerageTransaction[], details: BrokerageFundDetai
     }
   }
 
-  const feeRows = attributeFees(drafts, details, matched)
+  const feeRows = attributeFees(drafts, details, matched, (d) => areReal && !decisions.countOnce.has(d.id))
   for (const detail of details) {
     const isTrade = detail.classifiedType === 'TRADE'
     const open = postings.filter((p) => p.detail === detail && openPostings.has(p))
@@ -508,11 +613,14 @@ function ledgerEvents(fills: BrokerageTransaction[], details: BrokerageFundDetai
       if (isTrade && !isAsked) flag(draft, { kind: 'no_fill' })
     }
 
-    // Repeats that a second equal fill has already explained are not in question.
+    // Repeats that a fill has already explained are not in question.
     const repeats = isTrade ? open.filter((p) => p.isRepeat).map((p) => p.id) : (detail.repeatIds ?? [])
     if (repeats.length === 0) continue
-    if (decisions.countAll.has(detail.id)) drafts.push(...repeats.map((id) => draftOf(detail, id)))
-    else {
+    if (decisions.countAll.has(detail.id) || (areReal && !decisions.countOnce.has(detail.id))) {
+      const extra = repeats.map((id) => draftOf(detail, id))
+      drafts.push(...extra)
+      if (isTrade && !decisions.countAll.has(detail.id)) for (const draft of extra) flag(draft, { kind: 'no_fill' })
+    } else if (!areCopies) {
       const holder = drafts.find(({ refs }) => refs.some((ref) => refId(ref) === refId(cashRef(detail))))
       if (holder) flag(holder, { kind: 'repeated_entry' })
     }
@@ -530,7 +638,12 @@ function ledgerEvents(fills: BrokerageTransaction[], details: BrokerageFundDetai
  * when there is exactly one such trade. All others stay events of their own,
  * so the cash is right either way.
  */
-function attributeFees(drafts: Draft[], details: BrokerageFundDetail[], matched: Map<string, Posting[]>): Set<string> {
+function attributeFees(
+  drafts: Draft[],
+  details: BrokerageFundDetail[],
+  matched: Map<string, Posting[]>,
+  repeatsAreReal: (detail: BrokerageFundDetail) => boolean
+): Set<string> {
   const used = new Set<string>()
   const tradesOn = new Map<string, Draft[]>()
   for (const draft of drafts) {
@@ -540,16 +653,17 @@ function attributeFees(drafts: Draft[], details: BrokerageFundDetail[], matched:
     tradesOn.set(key, [...(tradesOn.get(key) ?? []), draft])
   }
   for (const detail of details) {
-    if (eventType(detail) !== 'FEE' || !detail.symbol || detail.repeatIds) continue
+    if (eventType(detail) !== 'FEE' || !detail.symbol || (detail.repeatIds && !repeatsAreReal(detail))) continue
     if (/dividend|corporate|adr|custody/i.test(detail.rawType)) continue
     const trades = tradesOn.get(`${detail.symbol}|${detail.currency}|${detail.businessDate.slice(0, 10)}`) ?? []
     if (trades.length !== 1 || !matched.has(trades[0].refs[0].recordId)) continue
     const [{ event, refs }] = trades
-    event.fees = tidy((event.fees ?? 0) - detail.amount)
-    event.netAmount = tidy((event.netAmount ?? 0) + detail.amount)
+    const amount = detail.amount * (1 + (detail.repeatIds?.length ?? 0))
+    event.fees = tidy((event.fees ?? 0) - amount)
+    event.netAmount = tidy((event.netAmount ?? 0) + amount)
     const day = detail.businessDate.slice(0, 10)
     const at = event.cashMoves?.some((move) => move.at === day) ? day : event.occurredAt
-    event.cashMoves?.push({ at, amount: detail.amount })
+    event.cashMoves?.push({ at, amount })
     refs.push(cashRef(detail))
     used.add(detail.id)
   }

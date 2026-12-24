@@ -130,6 +130,30 @@ describe('a trade and its cash entries', () => {
     expect(get(events, 'cash:tiger_fund_d')).toMatchObject({ type: 'TRANSFER_OUT', netAmount: -1000 })
   })
 
+  it('takes an entry with the same amount that was booked days later', () => {
+    const { events } = run([fill('1')], [bought('1', -1000, { businessDate: '2026-06-13' })])
+    expect(events).toMatchObject([{ quantity: 10, netAmount: -1000, settledOn: '2026-06-13' }])
+    expect(events[0].cashMoves).toEqual([{ at: '2026-06-13', amount: -1000 }])
+    expect(questions(events)).toEqual([])
+  })
+
+  it('asks when two equal trades could own an entry booked days later', () => {
+    const { events } = run([fill('1'), fill('2')], [bought('1', -1000, { businessDate: '2026-06-13' })])
+    expect(events).toHaveLength(3)
+    expect(questions(events)).toContain('possible_same_trade')
+  })
+
+  it('joins the legs of an option combination, bought and sold', () => {
+    const spread = fill('m', { secType: 'MLEG', quantity: 2, price: -0.4 })
+    const { events, links } = run(
+      [spread],
+      [bought('1', -120), entry('2', 'TRADE', 200, { symbol: 'AAA', action: 'SELL' })]
+    )
+    expect(events).toMatchObject([{ id: 'trade:tiger_m', netAmount: 80, amountSource: 'broker' }])
+    expect(links).toHaveLength(3)
+    expect(questions(events)).toEqual([])
+  })
+
   it('uses the multiplier of an option and recognises a full contract name', () => {
     const identifier = 'AAA   261218C00150000'
     const { events } = run(
@@ -215,6 +239,49 @@ describe('identical cash entries the broker could not tell apart', () => {
     expect(questions(events)).toEqual([])
   })
 
+  it('are used when the amount of one fill needs them', () => {
+    const { events } = run([fill('1')], [bought('1', -500, { repeatIds: ['tiger_fund_1b'] })])
+    expect(events).toMatchObject([{ quantity: 10, netAmount: -1000 }])
+    expect(questions(events)).toEqual([])
+  })
+
+  describe('of other kinds follow what the trades show', () => {
+    const fills = ['1', '2', '3'].map((id) => fill(id, { symbol: `S${id}` }))
+    const trades = (amount: number) =>
+      fills.map((f, i) => bought(`${i}`, amount, { symbol: f.symbol, repeatIds: [`tiger_fund_${i}b`] }))
+    const fee = entry('fee', 'FEE', -1, { symbol: undefined, repeatIds: ['tiger_fund_feeb'] })
+    const answered: DbPortfolioEventOverride = {
+      id: 'o',
+      eventId: 'cash:tiger_fund_fee',
+      changes: {},
+      reviewed: ['repeated_entry'],
+      records: [{ recordTable: 'brokerageFundDetails', recordId: 'tiger_fund_fee', key: '' }],
+      createdAt: '2026-06-20T00:00:00.000Z',
+    }
+
+    it('real, if fills need them', () => {
+      const { events } = run(fills, [...trades(-500), fee])
+      expect(cashOf(events)).toBe(-3002)
+      expect(questions(events)).toEqual([])
+    })
+
+    it('copies, if fills are complete without them', () => {
+      const { events } = run(fills, [...trades(-1000), fee])
+      expect(cashOf(events)).toBe(-3001)
+      expect(questions(events)).toEqual([])
+    })
+
+    it('but an earlier answer wins', () => {
+      expect(cashOf(run(fills, [...trades(-500), fee], [answered]).events)).toBe(-3001)
+    })
+
+    it('unclear, with too little evidence', () => {
+      const { events } = run(fills.slice(1), [...trades(-500).slice(1), fee])
+      expect(cashOf(events)).toBe(-2001)
+      expect(questions(events)).toEqual(['repeated_entry'])
+    })
+  })
+
   it('need no question when a second fill explains the repeat', () => {
     const { events } = run([fill('1'), fill('2')], [bought('1', -1000, { repeatIds: ['tiger_fund_2'] })])
     expect(cashOf(events)).toBe(-2000)
@@ -292,6 +359,37 @@ describe('cash entries that are not trades', () => {
     ])
     expect(events[0].fxRate).toBeCloseTo(1.3)
     expect(events[1].fxRate).toBeCloseTo(1 / 1.3)
+  })
+
+  const exchange = (...legs: Array<[currency: string, amount: number]>) =>
+    run(
+      [],
+      legs.map(([currency, amount], i) => entry(`${i}`, 'CURRENCY_EXCHANGE', amount, { currency }))
+    ).events
+  const partners = (events: DbPortfolioEvent[]) =>
+    events
+      .filter((e) => (e.netAmount ?? 0) < 0)
+      .map((e) => {
+        const other = events.find((o) => o !== e && o.groupId && o.groupId === e.groupId)
+        return [e.currency, e.netAmount, other?.currency, other?.netAmount]
+      })
+
+  it('pairs conversions between three currencies on one day', () => {
+    const events = exchange(['USD', 1000], ['USD', 400], ['HKD', -7800], ['SGD', -520])
+    expect(partners(events)).toEqual([
+      ['HKD', -7800, 'USD', 1000],
+      ['SGD', -520, 'USD', 400],
+    ])
+    expect(questions(events)).toEqual([])
+    expect(partners(exchange(['SGD', 1300], ['USD', 100], ['HKD', -780], ['USD', -1000]))).toEqual([
+      ['HKD', -780, 'USD', 100],
+      ['USD', -1000, 'SGD', 1300],
+    ])
+  })
+
+  it('asks when more than one pairing is possible', () => {
+    const events = exchange(['USD', 100], ['USD', 105], ['HKD', -800], ['SGD', -135])
+    expect(questions(events)).toEqual(Array(4).fill('unpaired_conversion'))
   })
 
   it('asks about a conversion with one leg', () => {

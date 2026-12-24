@@ -97,7 +97,8 @@ export function bridgeBalances(opening: BalancePoint, closing: BalancePoint, eve
       if (source === 'cdc' && currency !== 'USD') add(units, unitKey(source, `CRYPTO:${currency}`), id, netAmount)
       else add(cash, cashKey(source, segment, currency), id, netAmount)
     }
-    if (!unitsMoved || !securityKey) continue
+    // The broker holds the legs of a combination, which this event does not name.
+    if (!unitsMoved || !securityKey || event.secType === 'MLEG') continue
     if (quantity !== undefined) add(units, unitKey(source, securityKey, identifier), id, quantity)
     else if (type === 'BUY' || type === 'SELL' || type === 'CORPORATE_ACTION') {
       add(units, unitKey(source, securityKey, identifier), id, undefined)
