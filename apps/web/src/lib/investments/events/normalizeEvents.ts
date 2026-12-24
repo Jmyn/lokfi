@@ -18,7 +18,7 @@ import { parseOcc, tradeDate } from '../exportPortfolioActivity'
 import { recordFinder, refId } from './eventRecords'
 
 /** Increase when the rules change, so stored events are rebuilt */
-export const EVENT_RULES_VERSION = 2
+export const EVENT_RULES_VERSION = 3
 
 export interface EventInput {
   transactions: BrokerageTransaction[]
@@ -127,8 +127,10 @@ function readDecisions(
 // ── Classification shared by all brokers ────────────────────────────────────
 
 function eventType(detail: BrokerageFundDetail): PortfolioEventType {
-  const { classifiedType, rawType, amount } = detail
-  if (/interest/i.test(rawType)) return 'INTEREST'
+  const { classifiedType, amount } = detail
+  const rawType = detail.rawType.replaceAll('_', ' ')
+  // Tiger also writes "Financing Tnterest"
+  if (/[it]nterest/i.test(rawType)) return 'INTEREST'
   switch (classifiedType) {
     case 'TRADE':
       return detail.action ?? (amount < 0 ? 'BUY' : 'SELL')
@@ -139,6 +141,11 @@ function eventType(detail: BrokerageFundDetail): PortfolioEventType {
       if (/exercise/i.test(rawType)) return 'OPTION_EXERCISE'
       if (/expir|lapse/i.test(rawType)) return 'OPTION_EXPIRY'
       if (/split|merger|spin.?off|reorgani[sz]|rights|tender|delist/i.test(rawType)) return 'CORPORATE_ACTION'
+      if (/rebate|subsidy/i.test(rawType)) return 'REBATE'
+      if (/\b(fee|levy|duty|gst)\b/i.test(rawType)) return 'FEE'
+      if (/\breward$/i.test(rawType)) return 'DIVIDEND'
+      if (/^offchain (deposit|withdrawal)$/i.test(rawType)) return amount < 0 ? 'TRANSFER_OUT' : 'TRANSFER_IN'
+      if (/^withdraw/i.test(rawType)) return amount < 0 ? 'WITHDRAWAL' : 'DEPOSIT'
       return 'UNKNOWN'
     default:
       return classifiedType
@@ -211,12 +218,16 @@ interface Posting {
   id: string
   action: 'BUY' | 'SELL'
   isRepeat: boolean
+  day: number
+  name?: string
 }
 
 /** What a fill should have moved in cash */
 interface FillFacts {
   fill: BrokerageTransaction
   dates: string[]
+  days: number[]
+  names: Array<string | undefined>
   gross?: number
   /** Average fill prices are rounded, which matters more the more units there are */
   tolerance: number
@@ -225,9 +236,12 @@ interface FillFacts {
 function fillFacts(fill: BrokerageTransaction): FillFacts {
   const multiplier = multiplierOf(fill.secType)
   const units = multiplier === undefined ? 0 : fill.quantity * multiplier
+  const dates = [tradeDate(fill.executedAt, fill.currency, fill.secType), fill.executedAt.slice(0, 10)]
   return {
     fill,
-    dates: [tradeDate(fill.executedAt, fill.currency, fill.secType), fill.executedAt.slice(0, 10)],
+    dates,
+    days: dates.map(dayNumber),
+    names: [compact(fill.symbol), compact(fill.identifier)],
     gross: multiplier === undefined ? undefined : units * fill.price,
     tolerance: Math.max(CENT, units * 0.005),
   }
@@ -242,7 +256,7 @@ function cashMoves({ fill, dates }: FillFacts, booked: Array<{ date: string; amo
   return booked.map(({ date, amount }) => ({ at: dates.includes(date) ? fill.executedAt : date, amount }))
 }
 
-const dayGap = (facts: FillFacts, date: string) => Math.min(...facts.dates.map((d) => daysApart(d, date)))
+const dayGap = ({ days }: FillFacts, { day }: Posting) => Math.min(...days.map((d) => Math.abs(d - day)))
 
 /** Distance between a ledger amount and the fill, with or without the commission in it */
 function amountGap({ fill, gross }: FillFacts, amount: number): number {
@@ -262,10 +276,7 @@ function sameSide({ fill }: FillFacts, posting: Posting): boolean {
 const compact = (text: string | undefined) => text?.replace(/\s+/g, '').toUpperCase()
 
 /** An option entry may name the underlying or the whole contract. */
-function sameInstrument({ fill }: FillFacts, { detail }: Posting): boolean {
-  const symbol = compact(detail.symbol)
-  return !!symbol && (symbol === compact(fill.symbol) || symbol === compact(fill.identifier))
-}
+const sameInstrument = ({ names }: FillFacts, { name }: Posting) => !!name && names.includes(name)
 
 /** The smallest group of at least two rows whose amounts add up, or undefined. */
 function findSplit<T>(rows: T[], amountOf: (row: T) => number, target: number, tolerance: number): T[] | undefined {
@@ -285,13 +296,16 @@ function ledgerEvents(fills: BrokerageTransaction[], details: BrokerageFundDetai
     .filter((detail) => detail.classifiedType === 'TRADE')
     .flatMap((detail) => {
       const action = detail.action ?? (detail.amount < 0 ? 'BUY' : 'SELL')
-      const repeats = (detail.repeatIds ?? []).map((id): Posting => ({ detail, id, action, isRepeat: true }))
-      return [{ detail, id: detail.id, action, isRepeat: false } as Posting, ...repeats]
+      const base = { detail, action, day: dayNumber(detail.businessDate), name: compact(detail.symbol) }
+      const repeats = (detail.repeatIds ?? []).map((id): Posting => ({ ...base, id, isRepeat: true }))
+      return [{ ...base, id: detail.id, isRepeat: false }, ...repeats]
     })
 
   // 1. Decide which ledger entries belong to which fill.
   const matched = new Map<string, Posting[]>()
-  const openFills = new Set(facts)
+  // Tiger closes an expired or assigned option with a trade at price 0, which moves no cash.
+  const withoutCash = new Set(facts.filter(({ fill }) => fill.price === 0 && !fill.commission))
+  const openFills = new Set(facts.filter((fact) => !withoutCash.has(fact)))
   const openPostings = new Set(postings)
   const match = (fact: FillFacts, group: Posting[]) => {
     matched.set(fact.fill.id, group)
@@ -308,17 +322,17 @@ function ledgerEvents(fills: BrokerageTransaction[], details: BrokerageFundDetai
   const mayMatch = (fact: FillFacts, posting: Posting, days: number) =>
     sameSide(fact, posting) &&
     sameInstrument(fact, posting) &&
-    dayGap(fact, posting.detail.businessDate) <= days &&
+    dayGap(fact, posting) <= days &&
     !decisions.separate.has(`${fact.fill.id}|${posting.detail.id}`)
 
   // One entry per fill, closest first. Equal trades pair off one to one.
-  const pairs = facts.flatMap((fact) =>
+  const pairs = [...openFills].flatMap((fact) =>
     postings
       .filter((posting) => mayMatch(fact, posting, MATCH_DAYS))
       .map((posting) => ({
         fact,
         posting,
-        days: dayGap(fact, posting.detail.businessDate),
+        days: dayGap(fact, posting),
         gap: amountGap(fact, posting.detail.amount),
       }))
       .filter(({ gap }) => gap <= fact.tolerance)
@@ -364,7 +378,7 @@ function ledgerEvents(fills: BrokerageTransaction[], details: BrokerageFundDetai
   const mayBeRenamed = (fact: FillFacts, posting: Posting) =>
     !tradedSymbols.has(posting.detail.symbol ?? '') &&
     sameSide(fact, posting) &&
-    dayGap(fact, posting.detail.businessDate) <= MATCH_DAYS &&
+    dayGap(fact, posting) <= MATCH_DAYS &&
     amountGap(fact, posting.detail.amount) <= fact.tolerance &&
     !decisions.separate.has(`${fact.fill.id}|${posting.detail.id}`)
 
@@ -423,6 +437,8 @@ function ledgerEvents(fills: BrokerageTransaction[], details: BrokerageFundDetai
         amountSource: 'broker',
       })
       draft.refs.push(cashRef(posting.detail))
+    } else if (withoutCash.has(fact)) {
+      Object.assign(draft.event, { netAmount: 0, amountSource: 'broker' })
     } else {
       const rival = [...openPostings]
         .filter((p) => !p.isRepeat && !possibleFill.has(p))
@@ -502,7 +518,9 @@ function ledgerEvents(fills: BrokerageTransaction[], details: BrokerageFundDetai
     }
   }
 
-  pairOptionEvents(drafts, fills)
+  const usedTrades = new Set<Draft>()
+  nameZeroPriceCloses(drafts, usedTrades)
+  pairOptionEvents(drafts, fills, usedTrades)
   pairConversions(drafts, (a, b) => a.slice(0, 10) === b.slice(0, 10))
   return drafts
 }
@@ -522,8 +540,8 @@ function attributeFees(drafts: Draft[], details: BrokerageFundDetail[], matched:
     tradesOn.set(key, [...(tradesOn.get(key) ?? []), draft])
   }
   for (const detail of details) {
-    if (detail.classifiedType !== 'FEE' || !detail.symbol || detail.repeatIds) continue
-    if (/interest|dividend|corporate|adr/i.test(detail.rawType)) continue
+    if (eventType(detail) !== 'FEE' || !detail.symbol || detail.repeatIds) continue
+    if (/dividend|corporate|adr|custody/i.test(detail.rawType)) continue
     const trades = tradesOn.get(`${detail.symbol}|${detail.currency}|${detail.businessDate.slice(0, 10)}`) ?? []
     if (trades.length !== 1 || !matched.has(trades[0].refs[0].recordId)) continue
     const [{ event, refs }] = trades
@@ -538,13 +556,74 @@ function attributeFees(drafts: Draft[], details: BrokerageFundDetail[], matched:
   return used
 }
 
+/** Shares that a trade moved, if it can have been made at this strike price. A trade without a fill has only its amount. */
+function sharesAt({ event }: Draft, strike: number): number {
+  if (event.quantity === undefined) return Math.abs(event.netAmount ?? 0) / strike
+  return Math.abs((event.price ?? 0) - strike) < 1e-6 ? Math.abs(event.quantity) : Number.NaN
+}
+
+/** Join an option to the shares it was exchanged for. */
+function joinShares({ event }: Draft, trade: Draft, strike: number, count: number): void {
+  event.groupId = event.id
+  trade.event.groupId = event.id
+  if (trade.event.quantity !== undefined) return
+  // The contract says how many shares the cash entry paid for.
+  Object.assign(trade.event, {
+    quantity: (trade.event.type === 'BUY' ? 1 : -1) * count * OPTION_MULTIPLIER,
+    price: strike,
+    secType: 'STK',
+    securityKey: securityKeyOf(event.symbol ?? ''),
+    review: undefined,
+  })
+}
+
+/**
+ * An option closed at price 0 expired, or was exchanged for shares. It was
+ * exchanged if a share trade in its currency fits its strike and size exactly,
+ * and that trade fits no other option. Otherwise it is a question.
+ */
+function nameZeroPriceCloses(drafts: Draft[], usedTrades: Set<Draft>): void {
+  const closes = drafts.flatMap((draft) => {
+    const { secType, price, identifier, quantity, occurredAt } = draft.event
+    const contract = secType === 'OPT' && price === 0 ? parseOcc(identifier ?? '') : undefined
+    if (!contract || !quantity) return []
+    const date = occurredAt.slice(0, 10)
+    // Equal closes are interchangeable: it does not matter which one gets which shares.
+    return [{ draft, contract, quantity, date, key: [identifier, quantity, date].join('|') }]
+  })
+  type Close = (typeof closes)[number]
+  const fits = ({ draft: { event }, contract, quantity, date }: Close, trade: Draft) =>
+    trade.event.type === ((contract.right === 'P') === quantity > 0 ? 'BUY' : 'SELL') &&
+    trade.event.symbol === event.symbol &&
+    trade.event.currency === event.currency &&
+    !OPTION_TYPES.has(trade.event.secType) &&
+    daysApart(trade.event.occurredAt, date) <= POSTING_DAYS &&
+    Math.abs(sharesAt(trade, contract.strike) - Math.abs(quantity) * OPTION_MULTIPLIER) < 1e-6
+
+  for (const key of new Set(closes.map((close) => close.key))) {
+    const equal = closes.filter((close) => close.key === key)
+    const candidates = drafts.filter((trade) => fits(equal[0], trade))
+    const isClear =
+      candidates.length <= equal.length &&
+      !closes.some((other) => other.key !== key && candidates.some((trade) => fits(other, trade)))
+    equal.forEach(({ draft, contract, quantity, date }, i) => {
+      const shares = candidates[i]
+      if (!isClear) flag(draft, { kind: 'unclear_option' })
+      else if (shares) {
+        draft.event.type = quantity > 0 ? 'OPTION_ASSIGNMENT' : 'OPTION_EXERCISE'
+        usedTrades.add(shares)
+        joinShares(draft, shares, contract.strike, Math.abs(quantity))
+      } else if (dayNumber(date) >= dayNumber(contract.expiry) - 1) draft.event.type = 'OPTION_EXPIRY'
+    })
+  }
+}
+
 /** Find the contract behind each assignment, exercise and expiry, and the share trade that came with it. */
-function pairOptionEvents(drafts: Draft[], fills: BrokerageTransaction[]): void {
-  const usedTrades = new Set<Draft>()
+function pairOptionEvents(drafts: Draft[], fills: BrokerageTransaction[], usedTrades: Set<Draft>): void {
   /** Contracts already removed by an earlier event */
   const removed = new Map<string, number>()
 
-  for (const draft of drafts.filter(({ event }) => isOptionLifecycle(event.type))) {
+  for (const draft of drafts.filter(({ event }) => isOptionLifecycle(event.type) && !event.quantity)) {
     const { event } = draft
     const date = event.occurredAt.slice(0, 10)
     const held = new Map<string, number>()
@@ -588,16 +667,11 @@ function pairOptionEvents(drafts: Draft[], fills: BrokerageTransaction[]): void 
           const t = trade.event
           if (t.type !== (buysShares ? 'BUY' : 'SELL') || t.symbol !== event.symbol || usedTrades.has(trade)) return []
           if (OPTION_TYPES.has(t.secType) || daysApart(t.occurredAt, date) > POSTING_DAYS) return []
-          const shares =
-            t.quantity === undefined
-              ? Math.abs(t.netAmount ?? 0) / contract.strike
-              : Math.abs(t.price! - contract.strike) < 1e-6
-                ? Math.abs(t.quantity)
-                : Number.NaN
+          const shares = sharesAt(trade, contract.strike)
           const count = Math.round(shares / OPTION_MULTIPLIER)
           const exact = Math.abs(shares - count * OPTION_MULTIPLIER) < 1e-6
           if (!exact || count < 1 || count > Math.abs(contract.left)) return []
-          return [{ contract, trade, count, buysShares }]
+          return [{ contract, trade, count }]
         })
       })
     if (options.length !== 1) {
@@ -605,21 +679,10 @@ function pairOptionEvents(drafts: Draft[], fills: BrokerageTransaction[]): void 
       continue
     }
 
-    const [{ contract, trade, count, buysShares }] = options
+    const [{ contract, trade, count }] = options
     remove(contract.identifier, -Math.sign(contract.left) * count)
     usedTrades.add(trade)
-    event.groupId = event.id
-    trade.event.groupId = event.id
-    if (trade.event.quantity === undefined) {
-      // The contract says how many shares the cash entry paid for.
-      Object.assign(trade.event, {
-        quantity: (buysShares ? 1 : -1) * count * OPTION_MULTIPLIER,
-        price: contract.strike,
-        secType: 'STK',
-        securityKey: securityKeyOf(event.symbol ?? ''),
-        review: undefined,
-      })
-    }
+    joinShares(draft, trade, contract.strike, count)
   }
 }
 
@@ -669,15 +732,35 @@ function cryptoEvents(fills: BrokerageTransaction[], details: BrokerageFundDetai
         (fill.symbol === detail.contractName || fill.symbol.split('_').includes(detail.contractName ?? '')) &&
         Math.abs(Date.parse(fill.executedAt) - Date.parse(detail.businessDate)) <= SAME_MOMENT_MS
     )
-    if (detail.classifiedType === 'FEE') return near.length === 1 ? near[0] : undefined
+    if (eventType(detail) === 'FEE') return near.length === 1 ? near[0] : undefined
     const match =
       near.find((t) => !t.hasEntry && t.fill.quantity === detail.quantity && t.fill.action === detail.action) ?? near[0]
     if (match) match.hasEntry = true
     return match
   }
 
-  for (const detail of details) {
+  const isTransfer = ({ rawType }: BrokerageFundDetail) => /^offchain_(deposit|withdrawal)$/i.test(rawType)
+  const walletRecords = new Set(details.filter((d) => d.classifiedType === 'DEPOSIT_WITHDRAWAL'))
+  const sizeOf = (d: BrokerageFundDetail) => d.quantity ?? Math.abs(d.amount)
+
+  // Wallet records first, so a journal entry of the same transfer finds its event.
+  for (const detail of [...details].sort((a, b) => Number(walletRecords.has(b)) - Number(walletRecords.has(a)))) {
     const type = eventType(detail)
+    if (isTransfer(detail)) {
+      const same = [...walletRecords].find(
+        (w) =>
+          w.symbol === detail.symbol &&
+          w.amount < 0 === (type === 'TRANSFER_OUT') &&
+          w.businessDate.slice(0, 10) === detail.businessDate.slice(0, 10) &&
+          Math.abs(sizeOf(w) - sizeOf(detail)) <= sizeOf(detail) * 0.001
+      )
+      const draft = same && drafts.find(({ event }) => event.id === `cash:${same.id}`)
+      if (draft) {
+        walletRecords.delete(same)
+        draft.refs.push(cashRef(detail))
+        continue
+      }
+    }
     const isPair = !!detail.contractName?.includes('_')
     const trade = type === 'BUY' || type === 'SELL' || type === 'FEE' ? findTrade(detail) : undefined
     if (trade) {
@@ -700,8 +783,8 @@ function cryptoEvents(fills: BrokerageTransaction[], details: BrokerageFundDetai
     const holdsToken = isToken(symbol) && symbol !== 'USD' && !isPair
     const outgoing = detail.amount < 0 || type === 'TRANSFER_OUT' || type === 'WITHDRAWAL' || type === 'FEE'
     const units = detail.quantity === undefined ? undefined : (outgoing ? -1 : 1) * detail.quantity
-    // A reward without a known price is stored with amount 0
-    const value = Math.abs(detail.amount) || undefined
+    // Without a known price the amount is 0, or the number of units
+    const value = Math.abs(detail.amount) === detail.quantity ? undefined : Math.abs(detail.amount) || undefined
     const draft: Draft = {
       event: {
         ...base,

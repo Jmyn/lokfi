@@ -7,9 +7,10 @@ import {
   type Correction,
   type EffectiveEvent,
   type PortfolioEvents,
-  removeCorrection,
-  saveCorrection,
+  removeCorrections,
+  saveCorrections,
 } from '../../lib/investments/events/portfolioEvents'
+import { type QuestionGroup, groupQuestions, rawTypeOf } from '../../lib/investments/events/questionGroups'
 import { type BridgeRow, type BridgeStatus, checkBalances } from '../../lib/investments/events/reconcileEvents'
 
 const TYPE_LABELS: Record<PortfolioEventType, string> = {
@@ -46,6 +47,7 @@ const QUESTIONS: Record<EventReviewKind, string> = {
 
 const SOURCE_NAMES: Record<string, string> = { tiger: 'Tiger', cdc: 'Crypto.com' }
 const PAGE_SIZE = 50
+const GROUP_PAGE_SIZE = 10
 
 const number = (value: number, digits = 8) => value.toLocaleString('en-US', { maximumFractionDigits: digits })
 const money = (value: number | undefined, currency: string) =>
@@ -190,13 +192,201 @@ function BridgeTable({ rows }: { rows: BridgeRow[] }) {
 
 type Filter = 'review' | 'corrected' | 'all'
 
+interface Item {
+  key: string
+  events: EffectiveEvent[]
+  /** Set while the events have open questions */
+  group?: QuestionGroup
+}
+
+/** Runs one change at a time and keeps the message if it fails */
+function useAction() {
+  const [error, setError] = useState<string>()
+  const [busy, setBusy] = useState(false)
+  async function act(action: () => Promise<void>) {
+    setBusy(true)
+    setError(undefined)
+    try {
+      await action()
+    } catch {
+      setError('This could not be saved. Please try again.')
+    } finally {
+      setBusy(false)
+    }
+  }
+  return { act, busy, error }
+}
+
+/** Keeps earlier changes, so answering a new question does not undo them */
+const answer = (event: EffectiveEvent, correction: Partial<Correction>) => ({
+  event,
+  correction: { changes: event.override?.changes ?? {}, note: event.override?.note, ...correction },
+})
+
+/** The answers besides editing, as button text for one event or a whole group */
+function answersTo(
+  kinds: EventReviewKind[],
+  entries?: number
+): Array<[label: string, decision?: Correction['decision']]> {
+  const all = entries === undefined
+  if (kinds.includes('possible_same_trade'))
+    return all
+      ? [
+          ['Each pair is the same trade', 'same_trade'],
+          ['Each pair is two trades', 'separate'],
+        ]
+      : [
+          ['Same trade', 'same_trade'],
+          ['Two separate trades', 'separate'],
+        ]
+  if (kinds.includes('repeated_entry'))
+    return [[all ? 'Count each once' : 'Count once'], [all ? 'Count every entry' : `Count all ${entries}`, 'count_all']]
+  if (kinds.length === 0 || kinds.includes('unclassified')) return []
+  return [[all ? 'All look right' : 'Looks right']]
+}
+
+function groupBatches(events: EffectiveEvent[]): Item[] {
+  const batches = new Map<string, Item>()
+  for (const event of events) {
+    if (!event.override) continue
+    const key = event.override.batchId ?? event.id
+    const batch = batches.get(key)
+    if (batch) batch.events.push(event)
+    else batches.set(key, { key, events: [event] })
+  }
+  return [...batches.values()]
+}
+
+function GroupCard({ item: { events, group } }: { item: Item }) {
+  const { act, busy, error } = useAction()
+  const [limit, setLimit] = useState(0)
+  const [type, setType] = useState<PortfolioEventType | ''>('')
+  const kinds = group?.kinds ?? []
+  const names = [...new Set(events.map((event) => TYPE_LABELS[event.type]))]
+  const dates = events.map((event) => event.occurredAt.slice(0, 10)).sort()
+  const save = (correction: Partial<Correction>) =>
+    act(() =>
+      saveCorrections(
+        db,
+        events.map((event) => answer(event, correction))
+      )
+    )
+  const saveType = (type: PortfolioEventType) =>
+    act(() =>
+      saveCorrections(
+        db,
+        events.map((event) => answer(event, { changes: { ...event.override?.changes, type } }))
+      )
+    )
+
+  return (
+    <li
+      className="p-4 rounded-xl border"
+      style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-sidebar)' }}
+    >
+      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+        <span className="font-medium text-gray-900 dark:text-white">
+          {names.length <= 2 ? names.join(' and ') : 'Several types'}
+          {group?.rawType ? `: ${group.rawType}` : ''}
+        </span>
+        <span className="tabular-nums">{number(events.length)} events</span>
+      </div>
+      <p className={`text-xs mt-1 ${muted}`}>
+        {dates[0]} to {dates.at(-1)}, {SOURCE_NAMES[events[0].source] ?? events[0].source}
+        {group ? '' : ', answered together'}
+      </p>
+      {kinds.map((kind) => (
+        <p key={kind} className="text-sm mt-3">
+          {QUESTIONS[kind]}
+        </p>
+      ))}
+      <div className="flex flex-wrap items-center gap-2 mt-3">
+        {answersTo(kinds).map(([label, decision]) => (
+          <button
+            key={label}
+            className={buttonClass}
+            style={border}
+            disabled={busy}
+            onClick={() => save(decision ? { decision } : {})}
+          >
+            {label}
+          </button>
+        ))}
+        {kinds.includes('unclassified') && (
+          <>
+            <select
+              aria-label="Type for all"
+              className="text-sm px-2 py-1.5 rounded border bg-transparent"
+              style={border}
+              value={type}
+              onChange={(e) => setType(e.target.value as PortfolioEventType)}
+            >
+              <option value="">Choose a type</option>
+              <TypeOptions />
+            </select>
+            <button
+              className={buttonClass}
+              style={border}
+              disabled={busy || !type}
+              onClick={() => type && saveType(type)}
+            >
+              Set for all {number(events.length)}
+            </button>
+          </>
+        )}
+        {!group && (
+          <button
+            className={buttonClass}
+            style={border}
+            disabled={busy}
+            onClick={() =>
+              act(() =>
+                removeCorrections(
+                  db,
+                  events.flatMap(({ override }) => override ?? [])
+                )
+              )
+            }
+          >
+            Undo all {number(events.length)}
+          </button>
+        )}
+        <button className={buttonClass} style={border} onClick={() => setLimit(limit ? 0 : GROUP_PAGE_SIZE)}>
+          {limit ? 'Hide events' : 'Show events'}
+        </button>
+      </div>
+      {error && <p className="text-sm mt-2 text-red-600 dark:text-red-400">{error}</p>}
+      {limit > 0 && (
+        <ul className="space-y-3 mt-4">
+          {events.slice(0, limit).map((event) => (
+            <EventCard key={event.id} event={event} />
+          ))}
+        </ul>
+      )}
+      {limit > 0 && events.length > limit && (
+        <button className={`mt-4 ${buttonClass}`} style={border} onClick={() => setLimit(limit + GROUP_PAGE_SIZE)}>
+          Show more
+        </button>
+      )}
+    </li>
+  )
+}
+
+const TypeOptions = () =>
+  Object.entries(TYPE_LABELS).map(([value, label]) => (
+    <option key={value} value={value}>
+      {label}
+    </option>
+  ))
+
 function EventSection({ portfolio: { events, unusedOverrides } }: { portfolio: PortfolioEvents }) {
   const [filter, setFilter] = useState<Filter>('review')
   const [limit, setLimit] = useState(PAGE_SIZE)
-  const lists: Record<Filter, EffectiveEvent[]> = {
-    review: events.filter((event) => event.review),
-    corrected: events.filter((event) => event.override),
-    all: events,
+  // Events that one answer covers are one item, and so are answers that were given together.
+  const lists: Record<Filter, Item[]> = {
+    review: groupQuestions(events).map((group) => ({ key: group.key, events: group.events, group })),
+    corrected: groupBatches(events),
+    all: events.map((event) => ({ key: event.id, events: [event] })),
   }
   const labels: Record<Filter, string> = { review: 'To review', corrected: 'Answered', all: 'All events' }
   const shown = lists[filter]
@@ -226,9 +416,15 @@ function EventSection({ portfolio: { events, unusedOverrides } }: { portfolio: P
       </div>
       {filter === 'review' && shown.length === 0 && <p className="text-sm">Nothing needs your attention.</p>}
       <ul className="space-y-3">
-        {shown.slice(0, limit).map((event) => (
-          <EventCard key={event.id} event={event} />
-        ))}
+        {shown
+          .slice(0, limit)
+          .map((item) =>
+            item.events.length === 1 ? (
+              <EventCard key={item.events[0].id} event={item.events[0]} />
+            ) : (
+              <GroupCard key={item.key} item={item} />
+            )
+          )}
         {filter === 'corrected' &&
           unusedOverrides.map((override) => <UnusedAnswer key={override.id} override={override} />)}
       </ul>
@@ -248,7 +444,7 @@ function UnusedAnswer({ override }: { override: DbPortfolioEventOverride }) {
         An answer from {new Date(override.createdAt).toLocaleDateString()} is for a record that is not saved in Lokfi
         now. It applies again if the record comes back.{override.note ? ` Note: ${override.note}` : ''}
       </span>
-      <button className={buttonClass} style={border} onClick={() => removeCorrection(db, override)}>
+      <button className={buttonClass} style={border} onClick={() => removeCorrections(db, [override])}>
         Remove
       </button>
     </li>
@@ -257,32 +453,19 @@ function UnusedAnswer({ override }: { override: DbPortfolioEventOverride }) {
 
 function EventCard({ event }: { event: EffectiveEvent }) {
   const [editing, setEditing] = useState(false)
-  const [error, setError] = useState<string>()
-  const [busy, setBusy] = useState(false)
+  const { act, busy, error } = useAction()
   const kinds = new Set(event.review?.map(({ kind }) => kind))
-  const rawType = event.records.map(({ record }) => 'rawType' in record && record.rawType).find(Boolean)
+  const rawType = rawTypeOf(event)
   const repeats = event.records.reduce(
     (count, { record }) => count + (('repeatIds' in record && record.repeatIds?.length) || 0),
     0
   )
 
-  async function act(action: () => Promise<void>) {
-    setBusy(true)
-    setError(undefined)
-    try {
-      await action()
-      setEditing(false)
-    } catch {
-      setError('This could not be saved. Please try again.')
-    } finally {
-      setBusy(false)
-    }
-  }
-  // Keeps earlier changes, so answering a new question does not undo them
   const save = (correction: Partial<Correction>) =>
-    act(() =>
-      saveCorrection(db, event, { changes: event.override?.changes ?? {}, note: event.override?.note, ...correction })
-    )
+    act(async () => {
+      await saveCorrections(db, [answer(event, correction)])
+      setEditing(false)
+    })
   const button = (label: string, onClick: () => void) => (
     <button key={label} className={buttonClass} style={border} disabled={busy} onClick={onClick}>
       {label}
@@ -343,21 +526,11 @@ function EventCard({ event }: { event: EffectiveEvent }) {
         <EditForm event={event} busy={busy} onSave={save} onCancel={() => setEditing(false)} />
       ) : (
         <div className="flex flex-wrap gap-2 mt-3">
-          {kinds.has('possible_same_trade') && [
-            button('Same trade', () => save({ decision: 'same_trade' })),
-            button('Two separate trades', () => save({ decision: 'separate' })),
-          ]}
-          {kinds.has('repeated_entry') && [
-            button('Count once', () => save({})),
-            button(`Count all ${repeats + 1}`, () => save({ decision: 'count_all' })),
-          ]}
-          {event.review &&
-            !kinds.has('possible_same_trade') &&
-            !kinds.has('repeated_entry') &&
-            !kinds.has('unclassified') &&
-            button('Looks right', () => save({}))}
+          {answersTo([...kinds], repeats + 1).map(([label, decision]) =>
+            button(label, () => save(decision ? { decision } : {}))
+          )}
           {button('Edit', () => setEditing(true))}
-          {event.override && button('Undo', () => act(() => removeCorrection(db, event.override!)))}
+          {event.override && button('Undo', () => act(() => removeCorrections(db, [event.override!])))}
         </div>
       )}
       {error && <p className="text-sm mt-2 text-red-600 dark:text-red-400">{error}</p>}
@@ -436,11 +609,7 @@ function EditForm({
           value={type}
           onChange={(e) => setType(e.target.value as PortfolioEventType)}
         >
-          {Object.entries(TYPE_LABELS).map(([value, label]) => (
-            <option key={value} value={value}>
-              {label}
-            </option>
-          ))}
+          <TypeOptions />
         </select>
       </label>
       <label className="text-xs space-y-1">
