@@ -28,12 +28,14 @@ const V11_SCHEMA = {
   costBasisOverrides: 'securityKey',
 }
 
-/** Leave a version 11 database on disk and return its rows. */
-async function createV11Database(filled = true) {
+/** Leave a version 11 database on disk, with every table or only some filled, and return its rows. */
+async function createV11Database(only?: (keyof typeof syntheticProfile)[]) {
   const old = new Dexie('lokfi')
   old.version(11).stores(V11_SCHEMA)
   await old.open()
-  if (filled) {
+  if (only) {
+    for (const name of only) await old.table(name).bulkAdd(structuredClone(syntheticProfile[name]) as unknown[])
+  } else {
     for (const table of old.tables) {
       await table.bulkAdd(
         structuredClone(syntheticProfile[table.name as keyof typeof syntheticProfile] ?? []) as unknown[]
@@ -89,12 +91,23 @@ describe('upgrading a version 11 database', () => {
     expect(await db.brokerageFundDetails.toArray()).toEqual(before.brokerageFundDetails)
   })
 
-  it('does not ask on a new, empty or already upgraded database', async () => {
+  it.each([
+    'brokerageAccounts',
+    'budgets',
+    'customParsers',
+    'portfolioBuckets',
+    'portfolioSnapshots',
+    'costBasisOverrides',
+  ] as const)('offers a backup when only %s has data', async (table) => {
+    const before = await createV11Database([table])
+    expect(before[table].length).toBeGreaterThan(0)
+    expect(await isUpgradePending()).toBe(true)
+    expect((await backUpBeforeUpgrade())[table]).toEqual(before[table])
+  })
+
+  it('does not ask on a new or already upgraded database', async () => {
     expect(await isUpgradePending()).toBe(false)
     expect(await Dexie.exists('lokfi')).toBe(false)
-    await createV11Database(false)
-    expect(await isUpgradePending()).toBe(false)
-    await db.delete()
     await createV11Database()
     await db.open()
     expect(await isUpgradePending()).toBe(false)

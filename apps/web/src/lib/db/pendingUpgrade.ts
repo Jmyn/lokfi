@@ -3,19 +3,15 @@ import { type LokfiBackup, buildBackupPayload } from './backup'
 import { db } from './db'
 
 /**
- * Whether opening the app will upgrade a database that holds user data.
+ * Whether opening the app will upgrade a database that already exists.
  *
  * An upgraded database cannot be opened by an older Lokfi build, so this is
- * the last moment to take a backup such a build can restore.
+ * the last moment to take a backup such a build can restore. The contents are
+ * not inspected: asking about an empty profile is harmless, while a list of
+ * tables that count as user data could miss one.
  */
 export async function isUpgradePending(): Promise<boolean> {
-  return withStoredDatabase(async (stored) => {
-    if (stored.verno >= db.verno) return false
-    const userTables = ['transactions', 'rules', 'brokerageTransactions', 'brokeragePositions', 'brokerageFundDetails']
-    const present = stored.tables.filter((table) => userTables.includes(table.name))
-    const counts = await Promise.all(present.map((table) => table.count()))
-    return counts.some((count) => count > 0)
-  }, false)
+  return withStoredDatabase(async (stored) => stored.verno < db.verno, false)
 }
 
 /** Back up the database as it is, without upgrading it. */
