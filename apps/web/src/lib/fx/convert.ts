@@ -19,3 +19,24 @@ export function convertAmount(amount: number, from: string, to: string, rates: R
   const toRate = to in rates ? rates[to] : 1 // base currency → rate of 1
   return (amount / fromRate) * toRate
 }
+
+/**
+ * Convert an amount, or return null when a needed rate is missing. Use this for
+ * totals: `convertAmount` treats an unknown currency as if it were the base.
+ *
+ * @param rates - Rates relative to `base`, or null when none are available
+ */
+export function tryConvertAmount(
+  amount: number,
+  from: string,
+  to: string,
+  rates: Record<string, number> | null,
+  base = 'USD'
+): number | null {
+  if (from === to || amount === 0) return amount
+  const rateFor = (currency: string) => (currency === base ? 1 : rates?.[currency])
+  const fromRate = rateFor(from)
+  const toRate = rateFor(to)
+  if (!fromRate || !toRate || !Number.isFinite(fromRate) || !Number.isFinite(toRate)) return null
+  return (amount / fromRate) * toRate
+}

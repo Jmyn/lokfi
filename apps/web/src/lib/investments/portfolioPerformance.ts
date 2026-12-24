@@ -1,8 +1,26 @@
+import type { DbPortfolioSnapshot } from '../db/db'
+
 export type RangeKey = '1M' | '3M' | '6M' | '1Y' | 'YTD' | 'All'
 
 export interface SnapshotPoint {
   date: string // YYYY-MM-DD
   value: number
+}
+
+/**
+ * A daily total. Rows without `valuationVersion` predate the valuation rules in
+ * portfolioValuation.ts: they could count cash twice and use cost for a missing
+ * price, so they are not comparable with later rows.
+ */
+export interface ValuedSnapshot extends DbPortfolioSnapshot {
+  valuationVersion?: 2
+  coverage?: 'complete' | 'incomplete'
+}
+
+/** Keep complete totals calculated the same way, preferring the current rules. */
+export function comparableSnapshots(snapshots: ValuedSnapshot[]): ValuedSnapshot[] {
+  const current = snapshots.filter((s) => s.valuationVersion === 2)
+  return (current.length > 0 ? current : snapshots).filter((s) => s.coverage !== 'incomplete')
 }
 
 export function filterSnapshotsByRange(snapshots: SnapshotPoint[], range: RangeKey, now: Date): SnapshotPoint[] {

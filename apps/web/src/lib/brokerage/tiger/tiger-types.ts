@@ -67,9 +67,10 @@ export interface TigerPosition {
   secType: string
   market?: string
   currency?: string
-  /** Current position quantity */
+  /** Deprecated by Tiger: unscaled, so 0.00773 shares arrive as position 773 with positionScale 5 */
   position: number
   positionScale?: number
+  /** Actual quantity, negative for shorts */
   positionQty?: number
   salableQty?: number
   averageCost: number
@@ -167,6 +168,29 @@ export interface TigerAssetSegment {
   initMarginReq?: number
   maintMarginReq?: number
   buyingPower?: number
+}
+
+/** `prime_assets` response for Standard (Prime) and paper accounts. It has no `items` wrapper. */
+export interface TigerPrimeAsset {
+  accountId?: string
+  updateTimestamp?: number
+  segments?: TigerPrimeAssetSegment[]
+}
+
+export interface TigerPrimeAssetSegment {
+  /** 'S' = securities, 'C' = futures, 'F' = funds, 'D' = crypto */
+  category: string
+  /** Base currency of the segment's own amounts */
+  currency?: string
+  /** Cash in all currencies, converted to `currency` */
+  cashBalance?: number
+  /** Signed value of all positions, converted to `currency` */
+  grossPositionValue?: number
+  netLiquidation?: number
+  unrealizedPL?: number
+  /** Cash held in each currency, unconverted */
+  currencyAssets?: Array<{ currency: string; cashBalance?: number; forexRate?: number }>
+  consolidatedSegTypes?: string[]
 }
 
 // TigerCorpAction removed — superseded by TigerFundDetail (see below)

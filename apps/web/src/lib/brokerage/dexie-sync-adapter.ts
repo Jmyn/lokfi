@@ -157,11 +157,13 @@ export class DexieSyncAdapter implements SyncDatabase {
   }
 
   /**
-   * Update the cash balances that were fetched. Stored balances that were not
-   * returned stay, because a provider cannot yet tell a closed balance from one
-   * the broker left out.
+   * Replace the source's cash balances with the fetched ones, so a balance the
+   * broker no longer reports does not linger. Providers must throw rather than
+   * return an incomplete list; an empty list changes nothing.
    */
   async upsertAccounts(accounts: BrokerageAccount[]): Promise<void> {
+    if (accounts.length === 0) return
+    await this.db.brokerageAccounts.where('source').equals(accounts[0].source).delete()
     await this.db.brokerageAccounts.bulkPut(accounts)
   }
 

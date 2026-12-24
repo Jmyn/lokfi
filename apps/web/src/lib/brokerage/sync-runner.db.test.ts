@@ -188,11 +188,17 @@ describe.each(['full', 'incremental'] as const)('%s sync', (mode) => {
     expect(await db.brokeragePositionExtensions.count()).toBe(1)
   })
 
-  it('updates the cash balances it received and keeps the others', async () => {
-    const [sgd, usd] = await db.brokerageAccounts.toArray()
-    const updated = { ...usd, cashBalance: 999 }
-    await syncSource({ db, provider: fakeBroker({ fetchAccount: answer([updated]) }), mode })
-    expect(await db.brokerageAccounts.toArray()).toEqual([sgd, updated])
+  it('replaces the cash balances of the synced broker only', async () => {
+    const other = { ...account(7), id: 'cdc_USD', source: 'cdc' }
+    await db.brokerageAccounts.add(other)
+    await syncSource({ db, provider: fakeBroker(), mode })
+    expect(await db.brokerageAccounts.toArray()).toEqual([other, account(999)])
+  })
+
+  it('keeps the stored cash balances when it receives none', async () => {
+    const before = await db.brokerageAccounts.toArray()
+    await syncSource({ db, provider: fakeBroker({ fetchAccount: answer([]) }), mode })
+    expect(await db.brokerageAccounts.toArray()).toEqual(before)
   })
 
   it('stores the same records however often it runs', async () => {
@@ -264,29 +270,63 @@ describe('answers that are incomplete', () => {
   const failing = () => {
     throw new TypeError('Failed to fetch')
   }
-  const usdOnly = { items: [{ currency: 'USD', cashValue: 1600, segments: [{ category: 'S' }] }] }
-  describe.each([
-    ['Standard', '12345678'],
-    ['Global', 'U1234567'],
-  ])('cash of a %s Tiger account', (_type, id) => {
-    it.each([
-      ['assets fails', failing, () => ({}), 1500],
-      ['assets is malformed', () => ({}), () => ({}), 1500],
-      ['prime_assets fails', () => usdOnly, failing, 1600],
-      ['a currency and a segment balance are missing', () => usdOnly, () => ({}), 1600],
-    ])('is kept when %s', async (_case, assets, prime, usd) => {
-      await db.brokerageAccounts.add(account(1500))
-      const provider = tiger((method) => {
-        if (method === 'assets') return assets()
-        return method === 'prime_assets' ? prime() : { items: [] }
-      }, id)
-      await syncSource({ db, provider, mode: 'full' })
-      expect((await db.brokerageAccounts.toArray()).map((a) => [a.id, a.cashBalance])).toEqual([
-        ['tiger_SGD', 250],
-        ['tiger_USD', usd],
-        ['tiger_USD_S', 1500],
-      ])
-    })
+  const securities = { category: 'S', currency: 'USD', currencyAssets: [{ currency: 'USD', cashBalance: 1600 }] }
+  it.each([
+    ['Standard', '12345678', 'the request fails', failing],
+    ['Standard', '12345678', 'the answer is malformed', () => ({})],
+    [
+      'Standard',
+      '12345678',
+      'the securities segment is missing',
+      () => ({ segments: [{ ...securities, category: 'C' }] }),
+    ],
+    [
+      'Standard',
+      '12345678',
+      'one balance is missing',
+      () => ({ segments: [securities, { category: 'C', currencyAssets: [{ currency: 'USD' }] }] }),
+    ],
+    ['Global', 'U1234567', 'the request fails', failing],
+    ['Global', 'U1234567', 'the answer is malformed', () => ({})],
+    [
+      'Global',
+      'U1234567',
+      'no balance is given',
+      () => ({ items: [{ currency: 'USD', segments: [{ category: 'S' }] }] }),
+    ],
+    [
+      'Global',
+      'U1234567',
+      'only one of its currencies has a balance',
+      () => ({
+        items: [
+          { currency: 'USD', cashValue: 100 },
+          { currency: 'SGD', segments: [{ category: 'S' }] },
+        ],
+      }),
+    ],
+    ['Global', 'U1234567', 'a currency is malformed', () => ({ items: [{ currency: ' ', cashValue: 100 }] })],
+    [
+      'Global',
+      'U1234567',
+      'the overall and a segment balance are missing',
+      () => ({ items: [{ currency: 'USD', segments: [{ category: 'S', cashValue: 1 }, { category: 'C' }] }] }),
+    ],
+  ])('keeps the cash of a %s Tiger account (%s) when %s', async (_type, id, _case, account) => {
+    const before = await db.brokerageAccounts.toArray()
+    const provider = tiger((method) => (method === 'positions' ? { items: [] } : account()), id)
+    const result = await syncSource({ db, provider, mode: 'full' })
+    expect(result.failures.map((f) => f.category)).toContain('account')
+    expect(await db.brokerageAccounts.toArray()).toEqual(before)
+  })
+
+  it('replaces the old overall balance of a Standard Tiger account with its segments', async () => {
+    const provider = tiger(
+      (method) => (method === 'prime_assets' ? { segments: [securities] } : { items: [] }),
+      '12345678'
+    )
+    await syncSource({ db, provider, mode: 'incremental' })
+    expect((await db.brokerageAccounts.toArray()).map((a) => [a.id, a.cashBalance])).toEqual([['tiger_USD_S', 1600]])
   })
 
   it.each([

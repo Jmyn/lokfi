@@ -101,7 +101,8 @@ describe('portfolioBuckets', () => {
       position({ id: 'p2', symbol: 'AAPL', marketValue: 800 }),
       position({ id: 'p3', symbol: 'SCHD', marketValue: 1000 }),
       position({ id: 'p4', symbol: 'AAPL', secType: 'OPT', marketValue: 500 }),
-      position({ id: 'p5', symbol: 'MSFT', quantity: 2, avgCost: 300, marketValue: undefined }),
+      position({ id: 'p5', symbol: 'MSFT', quantity: 2, avgCost: 300, marketValue: 600 }),
+      position({ id: 'p6', symbol: 'NOPRICE', quantity: 5, avgCost: 300, marketValue: undefined }),
     ]
     const assignments = [
       { securityKey: 'STK:AAPL', bucketId: 'bucket_growth', createdAt: 'now', updatedAt: 'now' },
