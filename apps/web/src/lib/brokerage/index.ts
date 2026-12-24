@@ -2,6 +2,7 @@
  * Brokerage module barrel export.
  *
  * Public API for the brokerage data pipeline:
+ *   - syncSource / syncAllSources: fetch a source, then save it in one transaction
  *   - SyncOrchestrator: coordinates multi-category sync with retry + throttle
  *   - TigerProvider: Tiger Brokers OpenAPI integration
  *   - CdcProvider: Crypto.com Exchange integration
@@ -46,6 +47,9 @@ export type { CredentialStore } from './credential-manager'
 
 export { computeIncrementalSince, SyncOrchestrator } from './sync-orchestrator'
 export type { SyncOrchestratorOptions, SyncDatabase, SyncProgress, SyncCategoryOverrides } from './sync-orchestrator'
+
+export { describeSyncFailures, syncAllSources, syncSource } from './sync-runner'
+export type { AllSourcesSyncResult, SourceSyncResult, SyncMode } from './sync-runner'
 
 export { DexieSyncAdapter } from './dexie-sync-adapter'
 export { DexieCredentialStore } from './dexie-credential-store'

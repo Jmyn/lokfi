@@ -8,6 +8,7 @@
 - Tiger Standard (Prime) and paper accounts are read from `prime_assets`, which gives the cash in each currency for each segment (securities, futures, funds). Segments hold separate money, so they are added together.
 - Tiger Global accounts (IDs starting with `U` or `DU`) are read from `assets`, which gives an overall balance and the same money again by segment. Only one of the two is counted: the segments when the securities segment is present and every balance is known, otherwise the overall balance.
 - Debits stay negative. A balance the broker did not report is missing, not zero.
+- Each sync replaces all of a broker's stored balances, so one it no longer reports does not linger. An answer that may be incomplete fails instead, and the stored balances stay.
 
 ## Holdings
 

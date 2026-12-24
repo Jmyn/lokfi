@@ -15,9 +15,8 @@ import {
   CdcProvider,
   CredentialManager,
   DexieCredentialStore,
-  DexieSyncAdapter,
-  SyncOrchestrator,
-  enrichCdcPositions,
+  describeSyncFailures,
+  syncSource,
 } from '../../lib/brokerage'
 import { SyncProgressBar } from '../../lib/brokerage/SyncProgressBar'
 import { clearBrokerageSourceData } from '../../lib/brokerage/source-data'
@@ -119,19 +118,15 @@ export function CdcSettingsSection() {
     try {
       const provider = await buildProvider()
       if (!provider) return
-      const adapter = new DexieSyncAdapter(db)
-      const orchestrator = new SyncOrchestrator({
+      const result = await syncSource({
+        db,
         provider,
-        database: adapter,
+        mode: 'full',
         onProgress: (p) => setSyncProgress((prev) => [...prev, p]),
       })
-
-      // Full resync: clear CDC data, then sync from the API's full
-      // retention window (the orchestrator clamps to maxLookbackDays).
-      await clearBrokerageSourceData(db, SOURCE)
-      await orchestrator.sync()
-      await enrichCdcPositions(db, (token, date) => provider.getDailyClose(token, date))
-      showSuccess('Sync completed')
+      const failure = describeSyncFailures(result)
+      if (failure) showError(failure)
+      else showSuccess('Sync completed')
     } catch (err) {
       showError(err instanceof Error ? err.message : 'Sync failed')
     } finally {
@@ -226,7 +221,7 @@ export function CdcSettingsSection() {
           Credentials are encrypted and stored locally. Auto-sync on the Investments page. The exchange retains ~6
           months of trade history, so the first sync covers the last 180 days; older holdings get an estimated cost
           basis (flagged in Holdings). Trade history syncs at the exchange's rate limit (~1 request/second) — the first
-          sync can take a few minutes.
+          sync can take a few minutes. Full Sync refreshes those 180 days and keeps older trades Lokfi already saved.
         </p>
       )}
 
@@ -261,7 +256,7 @@ export function CdcSettingsSection() {
         {hasCredentials && (
           <button
             onClick={handleDisconnect}
-            disabled={loading}
+            disabled={loading || syncing}
             className="text-sm font-medium px-4 py-2 rounded-full border text-red-600 dark:text-red-400 transition-colors disabled:opacity-50"
             style={{ borderColor: 'var(--border)' }}
           >

@@ -51,8 +51,8 @@ describe('adaptPrimeAsset', () => {
 
 describe('TigerProvider.fetchAccount', () => {
   it('reads Standard accounts from prime_assets', async () => {
-    const execute = respond(prime)
-    expect(await provider('12345678').fetchAccount()).toHaveLength(5)
+    const execute = respond({ segments: prime.segments?.slice(0, 2) })
+    expect(await provider('12345678').fetchAccount()).toHaveLength(3)
     expect(execute.mock.calls.map(([request]) => request.method)).toEqual(['prime_assets'])
   })
 

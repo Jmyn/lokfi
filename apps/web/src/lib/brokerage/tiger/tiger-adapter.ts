@@ -44,7 +44,9 @@ export function adaptPosition(raw: TigerPosition): BrokeragePosition {
     name: raw.name,
     secType,
     currency: raw.currency || 'USD',
-    quantity: raw.positionQty ?? raw.position / 10 ** (raw.positionScale ?? 0),
+    quantity: Number.isFinite(raw.positionQty)
+      ? (raw.positionQty as number)
+      : raw.position / 10 ** (raw.positionScale ?? 0),
     avgCost: raw.averageCost,
     marketValue: raw.marketValue,
     unrealizedPnl: raw.unrealizedPnl,
@@ -71,7 +73,7 @@ export function adaptPosition(raw: TigerPosition): BrokeragePosition {
 export function adaptOrder(order: TigerOrder): BrokerageTransaction | null {
   // Use the unique record ID (order.id) as the primary identifier.
   // order.orderId may be 0 for some account types — skip it as unique key.
-  const rawId = order.id ?? order.orderId
+  const rawId = order.id || order.orderId
   if (rawId === undefined || rawId === null) return null
   const id = String(rawId)
   if (!id || id === '0') return null

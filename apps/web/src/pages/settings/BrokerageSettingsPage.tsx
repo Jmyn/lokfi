@@ -5,9 +5,9 @@ import { useEffect, useMemo, useState } from 'react'
 import {
   CredentialManager,
   DexieCredentialStore,
-  DexieSyncAdapter,
-  SyncOrchestrator,
   TigerProvider,
+  describeSyncFailures,
+  syncSource,
 } from '../../lib/brokerage'
 import type { TigerClientConfig } from '../../lib/brokerage'
 import { SyncProgressBar } from '../../lib/brokerage/SyncProgressBar'
@@ -139,34 +139,15 @@ export function BrokerageSettingsPage() {
         account: stored.account,
       }
       const provider = new TigerProvider({ config })
-      const adapter = new DexieSyncAdapter(db)
-      const since = new Date(Date.now() - 3650 * 24 * 60 * 60 * 1000)
-      const orchestrator = new SyncOrchestrator({
+      const result = await syncSource({
+        db,
         provider,
-        database: adapter,
+        mode: 'full',
         onProgress: (p) => setSyncProgress((prev) => [...prev, p]),
       })
-
-      // Wrap clear + repopulate in a single Dexie transaction so that a
-      // partial failure (network error, API rate limit, etc.) rolls back the
-      // clear and leaves the previous data intact. Scoped to this source so
-      // other connected brokerages (e.g. Crypto.com) keep their data.
-      await db.transaction(
-        'rw',
-        [
-          db.brokerageTransactions,
-          db.brokerageFundDetails,
-          db.brokeragePositions,
-          db.brokeragePositionExtensions,
-          db.brokerageAccounts,
-          db.brokerageSyncLog,
-        ],
-        async () => {
-          await clearBrokerageSourceData(db, SOURCE)
-          await orchestrator.sync(undefined, since)
-        }
-      )
-      showSuccess('Sync completed')
+      const failure = describeSyncFailures(result)
+      if (failure) showError(failure)
+      else showSuccess('Sync completed')
     } catch (err) {
       showError(err instanceof Error ? err.message : 'Sync failed')
     } finally {
@@ -281,7 +262,8 @@ export function BrokerageSettingsPage() {
           <div className="space-y-1">
             <p className="text-xs text-gray-400 dark:text-gray-500">
               Credentials are encrypted and stored locally. Auto-sync on the Investments page. Sync range is computed
-              automatically (incremental from last sync, or since 3650 days ago on first sync).
+              automatically (incremental from last sync, or since 3650 days ago on first sync). Full Sync re-reads your
+              whole history and saves it only once everything has arrived.
             </p>
           </div>
         )}
@@ -318,7 +300,7 @@ export function BrokerageSettingsPage() {
           {hasCredentials && (
             <button
               onClick={handleDisconnect}
-              disabled={loading}
+              disabled={loading || syncing}
               className="text-sm font-medium px-4 py-2 rounded-full border text-red-600 dark:text-red-400 transition-colors disabled:opacity-50"
               style={{ borderColor: 'var(--border)' }}
             >

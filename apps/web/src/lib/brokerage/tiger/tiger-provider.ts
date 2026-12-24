@@ -36,6 +36,41 @@ import type {
   TigerPrimeAsset,
 } from './tiger-types'
 
+// A sync replaces stored records with the ones it fetched. A row that cannot be
+// read must therefore fail the fetch: leaving it out would delete its stored copy.
+
+function isReadablePosition(raw: TigerPosition | null): boolean {
+  return !!raw?.symbol && (Number.isFinite(raw.positionQty) || Number.isFinite(raw.position))
+}
+
+/** An order without fills is readable: it is not a trade and gets ignored. */
+function isReadableOrder(raw: TigerOrder | null): boolean {
+  if (!raw || !Number.isFinite(raw.filledQuantity)) return false
+  if (Number(raw.filledQuantity) <= 0) return true
+  return (
+    !!(raw.id || raw.orderId) &&
+    !!raw.symbol &&
+    !!raw.action &&
+    Number.isFinite(raw.avgFillPrice) &&
+    !!raw.latestTime &&
+    !Number.isNaN(new Date(raw.latestTime).getTime())
+  )
+}
+
+function isReadableFundDetail(raw: TigerFundDetail | null): boolean {
+  return !!raw?.id && !!raw.businessDate && Number.isFinite(raw.amount)
+}
+
+/** Every segment must state its cash, and the securities segment must be there */
+function isReadablePrimeAsset(raw: TigerPrimeAsset | null): raw is TigerPrimeAsset {
+  if (!Array.isArray(raw?.segments) || !raw.segments.some((segment) => segment?.category === 'S')) return false
+  return raw.segments.every((segment) => {
+    if (!segment?.category) return false
+    const balances = segment.currencyAssets?.length ? segment.currencyAssets : [{ ...segment, currency: 'USD' }]
+    return balances.every((balance) => !!balance?.currency && Number.isFinite(balance.cashBalance))
+  })
+}
+
 /**
  * Response shape from the Tiger K-line API.
  *
@@ -107,7 +142,7 @@ export class TigerProvider implements BrokerageProvider {
       typeof raw,
       Array.isArray(raw)
         ? 'array'
-        : typeof raw === 'object'
+        : raw && typeof raw === 'object'
           ? `object keys=${Object.keys(raw as object).join(',')}`
           : typeof raw
     )
@@ -116,12 +151,14 @@ export class TigerProvider implements BrokerageProvider {
     let tigerPositions: TigerPosition[]
     if (Array.isArray(raw)) {
       tigerPositions = raw
-    } else if (raw && typeof raw === 'object' && 'items' in (raw as Record<string, unknown>)) {
-      tigerPositions = ((raw as Record<string, unknown>).items as TigerPosition[]) ?? []
+    } else if (Array.isArray((raw as { items?: unknown } | null)?.items)) {
+      tigerPositions = (raw as { items: TigerPosition[] }).items
     } else {
-      console.warn('[tiger-provider] Unexpected positions response shape — no positions returned')
-      tigerPositions = []
+      // An empty list means "everything sold" and clears the stored holdings,
+      // so a response that is not a list must fail instead of looking empty.
+      throw new Error('Tiger returned an unexpected positions response')
     }
+    if (!tigerPositions.every(isReadablePosition)) throw new Error('Tiger returned an incomplete holding')
 
     // Debug: log secType breakdown
     const byType: Record<string, number> = {}
@@ -190,7 +227,13 @@ export class TigerProvider implements BrokerageProvider {
           bizContent: this.bizContent(bizContent),
         })
 
-        const orders = Array.isArray(response) ? response : (response?.items ?? [])
+        // A full sync replaces every day it gets trades for, so a page that
+        // cannot be read must fail the fetch instead of ending it early.
+        const orders = Array.isArray(response) ? response : response?.items
+        if (!Array.isArray(orders)) {
+          throw new Error(`Tiger returned an unexpected trades response for ${label}`)
+        }
+        if (!orders.every(isReadableOrder)) throw new Error(`Tiger returned an incomplete trade for ${label}`)
 
         for (const order of orders) {
           const txn = adaptOrder(order)
@@ -261,8 +304,14 @@ export class TigerProvider implements BrokerageProvider {
       }),
     })
 
-    const totalPageCount = firstPage?.pageCount ?? 1
-    const allRaw: TigerFundDetail[] = firstPage?.items ?? []
+    if (!Array.isArray(firstPage?.items)) {
+      throw new Error('Tiger returned an unexpected fund details response')
+    }
+    if (firstPage.pageCount === undefined && firstPage.items.length >= FUND_DETAIL_PAGE_SIZE) {
+      throw new Error('Tiger did not say how many pages of fund details there are')
+    }
+    const totalPageCount = firstPage.pageCount ?? 1
+    const allRaw: TigerFundDetail[] = firstPage.items
 
     // Fetch remaining pages (2 through pageCount) using offset-based pagination
     for (let page = 2; page <= totalPageCount; page++) {
@@ -279,8 +328,10 @@ export class TigerProvider implements BrokerageProvider {
         }),
       })
 
-      const pageItems = raw?.items ?? []
-      allRaw.push(...pageItems)
+      if (!Array.isArray(raw?.items)) {
+        throw new Error(`Tiger returned no data for fund details page ${page} of ${totalPageCount}`)
+      }
+      allRaw.push(...raw.items)
 
       // Delay between pages to respect rate limits (after each page except the last)
       if (page < totalPageCount) {
@@ -290,6 +341,8 @@ export class TigerProvider implements BrokerageProvider {
         await new Promise((resolve) => setTimeout(resolve, FUND_DETAIL_PAGE_DELAY_MS))
       }
     }
+
+    if (!allRaw.every(isReadableFundDetail)) throw new Error('Tiger returned an incomplete fund detail')
 
     // Deduplicate by id — safety net in case the API returns overlapping data
     // across pages (e.g. due to data changes during pagination).
@@ -323,31 +376,32 @@ export class TigerProvider implements BrokerageProvider {
    * Fetch cash and account totals: Global accounts from `assets`, all others
    * from `prime_assets`.
    *
-   * Errors are never swallowed: a failed sync must keep the saved balances.
+   * The result replaces every stored balance of this broker, so an answer that
+   * may be incomplete fails instead, which keeps the stored ones.
    */
   async fetchAccount(_onProgress?: ProviderProgress): Promise<BrokerageAccount[]> {
     if (!this.isGlobalAccount) {
-      const prime = await this.client.execute<TigerPrimeAsset>({
+      const prime = await this.client.execute<TigerPrimeAsset | null>({
         method: 'prime_assets',
         bizContent: this.bizContent({ base_currency: 'USD' }),
       })
-      if (!Array.isArray(prime?.segments) || prime.segments.length === 0) {
-        throw new Error('Tiger returned no account segments, so the saved cash balances were kept')
-      }
+      if (!isReadablePrimeAsset(prime)) throw new Error('Tiger returned incomplete account balances')
       return adaptPrimeAsset(prime)
     }
 
-    const response = await this.client.execute<{ items?: TigerAsset[] }>({
+    const response = await this.client.execute<{ items?: TigerAsset[] } | null>({
       method: 'assets',
       bizContent: this.bizContent(),
     })
-    if (!Array.isArray(response?.items) || response.items.length === 0) {
-      throw new Error('Tiger returned no account assets, so the saved cash balances were kept')
-    }
-    return response.items.flatMap((item) => [
+    const accounts = (Array.isArray(response?.items) ? response.items : []).flatMap((item) => [
       adaptAsset(item),
       ...(item.segments ?? []).map((segment) => adaptAssetSegment(segment, item.currency)),
     ])
+    // A single missing balance is stored as missing, because the overall and segment balances cover each other
+    if (!accounts.some((account) => Number.isFinite(account.cashBalance))) {
+      throw new Error('Tiger returned no account balances')
+    }
+    return accounts
   }
 
   /**
