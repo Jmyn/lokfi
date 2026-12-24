@@ -117,6 +117,13 @@ export interface BrokerageFundDetail {
   businessDate: string
   /** Segment type discriminator (e.g. 'SEC') */
   segType?: string
+  /** The broker's ID of the fill this entry belongs to, when it states one */
+  tradeId?: string
+  /**
+   * IDs of identical entries the broker also returned, when it did not say whether
+   * they are genuine repeats or copies for a linked account. Counted once until reviewed.
+   */
+  repeatIds?: string[]
 }
 
 // ── Account ───────────────────────────────────────────────────────────────

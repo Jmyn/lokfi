@@ -18,12 +18,12 @@ import {
   SOURCE,
   adaptAsset,
   adaptAssetSegment,
-  adaptFundDetail,
   adaptKlineBars,
   adaptOrder,
   adaptPosition,
   adaptPrimeAsset,
   enrichTradeFundDetail,
+  mergeLinkedAccountCopies,
 } from './tiger-adapter'
 import { TigerHttpClient } from './tiger-http-client'
 import type {
@@ -370,7 +370,7 @@ export class TigerProvider implements BrokerageProvider {
 
     // Adapt each raw record
     onProgress?.(`Adapting ${deduped.length} records...`)
-    const adapted = deduped.map(adaptFundDetail).filter((fd): fd is BrokerageFundDetail => fd !== null)
+    const adapted = mergeLinkedAccountCopies(deduped, this.account)
 
     // Enrich TRADE records with filled order data
     if (this.lastFilledOrders.length > 0) {

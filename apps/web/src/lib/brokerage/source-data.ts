@@ -20,6 +20,8 @@ export async function clearBrokerageSourceData(db: LokfiDatabase, source: string
       db.brokerageTransactions,
       db.brokerageFundDetails,
       db.brokerageAccounts,
+      db.portfolioEvents,
+      db.portfolioEventLinks,
     ],
     async () => {
       const positionIds = (await db.brokeragePositions.filter((p) => p.source === source).toArray()).map((p) => p.id)
@@ -31,6 +33,11 @@ export async function clearBrokerageSourceData(db: LokfiDatabase, source: string
         await db.brokeragePositionExtensions.where('positionId').anyOf(positionIds).delete()
       }
       await db.brokerageAccounts.where('source').equals(source).delete()
+
+      // Events only describe these records. Corrections stay and apply again after reconnecting.
+      const eventIds = await db.portfolioEvents.where('source').equals(source).primaryKeys()
+      await db.portfolioEventLinks.where('eventId').anyOf(eventIds).delete()
+      await db.portfolioEvents.bulkDelete(eventIds)
     }
   )
 }

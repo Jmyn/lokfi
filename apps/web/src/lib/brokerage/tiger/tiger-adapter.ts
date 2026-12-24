@@ -14,6 +14,7 @@ import type {
   FundDetailType,
   TradeAction,
 } from '@lokfi/brokerage-core'
+import { fundDetailKey } from '../record-keys'
 import type {
   TigerAsset,
   TigerAssetSegment,
@@ -320,6 +321,33 @@ export function adaptFundDetail(raw: TigerFundDetail): BrokerageFundDetail | nul
     businessDate: raw.businessDate,
     segType: raw.segType,
   }
+}
+
+/**
+ * Adapt a whole fund details answer, storing entries that Tiger repeats for
+ * linked accounts only once.
+ *
+ * Two entries with the same content but different IDs can be such copies, or
+ * can both be real (two equal fees on one day). Entries that name the requested
+ * account are all real, and their copies for another account are dropped. When
+ * Tiger names no account, one entry is kept and lists the IDs of the others, so
+ * the user can decide.
+ */
+export function mergeLinkedAccountCopies(raw: TigerFundDetail[], account: string): BrokerageFundDetail[] {
+  const groups = new Map<string, Array<{ detail: BrokerageFundDetail; account: string }>>()
+  for (const item of raw) {
+    const detail = adaptFundDetail(item)
+    if (!detail) continue
+    const key = fundDetailKey(detail)
+    groups.set(key, [...(groups.get(key) ?? []), { detail, account: String(item.account ?? '') }])
+  }
+  return [...groups.values()].flatMap((group) => {
+    const own = group.filter((entry) => entry.account === account)
+    const kept = own.length > 0 ? own : group.slice(0, 1)
+    const unclear = group.filter((entry) => !kept.includes(entry) && (own.length === 0 || entry.account === ''))
+    if (unclear.length > 0) kept[0].detail.repeatIds = unclear.map((entry) => entry.detail.id)
+    return kept.map((entry) => entry.detail)
+  })
 }
 
 // ── Trade Enrichment ──────────────────────────────────────────────────────

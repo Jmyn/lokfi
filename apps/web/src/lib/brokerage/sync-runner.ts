@@ -25,6 +25,7 @@ import type {
 import { getBackupRestoreRevision } from '../db/backup'
 import type { LokfiDatabase } from '../db/db'
 import type { DbBrokerageSyncRun } from '../db/portfolioHistory'
+import { markEventsOutdated, refreshPortfolioEvents } from '../investments/events/portfolioEvents'
 import { captureObservation } from '../investments/observations'
 import { enrichCdcPositions } from './cdc/cdc-basis-enrichment'
 import { CdcProvider } from './cdc/cdc-provider'
@@ -201,6 +202,7 @@ async function fetchAndSave({ db, provider, mode, onProgress }: SyncSourceOption
       db.settings,
     ],
     async () => {
+      await markEventsOutdated(db, source)
       if ((await getBackupRestoreRevision(db)) !== restoreRevision) throw new Error(RESTORED_MEANWHILE)
       await saveStaged(adapter, staged, provider, mode)
       await db.brokerageSyncRuns.add(finishRun(run, staged.failedCategories()))
@@ -222,6 +224,8 @@ async function fetchAndSave({ db, provider, mode, onProgress }: SyncSourceOption
       .catch((logError) => console.error('[sync-runner] Could not record the failed sync', logError))
     throw error
   }
+
+  await refreshPortfolioEvents(db)
 
   // Crypto.com reports no cost basis: recompute it from the saved ledger. Idempotent.
   if (provider instanceof CdcProvider) {

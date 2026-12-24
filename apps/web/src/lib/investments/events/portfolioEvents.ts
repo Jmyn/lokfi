@@ -1,0 +1,262 @@
+/**
+ * Stores normalized events and the user's corrections to them.
+ *
+ * Events are derived: they can be thrown away and rebuilt from the broker
+ * records at any time. Overrides are the user's own input and are only ever
+ * changed by the user.
+ */
+import type { BrokerageFundDetail, BrokerageTransaction } from '@lokfi/brokerage-core'
+import { fundDetailKey, transactionKey } from '../../brokerage/record-keys'
+import { getBackupRestoreRevision } from '../../db/backup'
+import type { LokfiDatabase } from '../../db/db'
+import type {
+  DbPortfolioEvent,
+  DbPortfolioEventLink,
+  DbPortfolioEventOverride,
+  RecordRef,
+} from '../../db/portfolioHistory'
+import { recordFinder, refId } from './eventRecords'
+import { EVENT_RULES_VERSION, normalizeEvents } from './normalizeEvents'
+
+const stateKey = (source: string) => `portfolio-events:${source}`
+
+/** Call in the transaction that changes a source's records, so an interruption cannot leave old events unnoticed. */
+export async function markEventsOutdated(db: LokfiDatabase, source: string): Promise<void> {
+  await db.settings.delete(stateKey(source))
+}
+
+/**
+ * Rebuild the events of every source whose records, or Lokfi's rules, changed
+ * since the last time. Never throws: a failure leaves the source outdated, so
+ * the next sync or visit tries again, and the broker data stays usable.
+ */
+export async function refreshPortfolioEvents(db: LokfiDatabase): Promise<void> {
+  try {
+    const tables = [db.brokerageTransactions, db.brokerageFundDetails, db.portfolioEvents]
+    const names = await Promise.all(tables.map((table) => table.orderBy('source').uniqueKeys()))
+    const current = await currentState(db)
+    for (const source of new Set(names.flat() as string[])) {
+      if ((await db.settings.get(stateKey(source)))?.value !== current) await rebuildEvents(db, source)
+    }
+  } catch (error) {
+    console.error('[portfolio-events] Could not rebuild events:', error)
+  }
+}
+
+/** Events are up to date for these rules and this restored backup */
+const currentState = async (db: LokfiDatabase) => `${EVENT_RULES_VERSION}|${await getBackupRestoreRevision(db)}`
+
+/** Replace a source's events in one transaction. Rows that did not change are not written. */
+export async function rebuildEvents(db: LokfiDatabase, source: string): Promise<void> {
+  await db.transaction(
+    'rw',
+    [
+      db.brokerageTransactions,
+      db.brokerageFundDetails,
+      db.portfolioEvents,
+      db.portfolioEventLinks,
+      db.portfolioEventOverrides,
+      db.settings,
+    ],
+    async () => {
+      const { events, links } = normalizeEvents({
+        transactions: await db.brokerageTransactions.where('source').equals(source).toArray(),
+        fundDetails: await db.brokerageFundDetails.where('source').equals(source).toArray(),
+        overrides: await db.portfolioEventOverrides.toArray(),
+      })
+
+      const storedEvents = await db.portfolioEvents.where('source').equals(source).toArray()
+      const storedLinks = await db.portfolioEventLinks
+        .where('eventId')
+        .anyOf(storedEvents.map((event) => event.id))
+        .toArray()
+      const linkId = (link: DbPortfolioEventLink) => `${link.eventId}|${refId(link)}`
+      const linkKey = (link: DbPortfolioEventLink) => [link.eventId, link.recordTable, link.recordId]
+
+      const eventIds = new Set(events.map((event) => event.id))
+      const linkIds = new Set(links.map(linkId))
+      const before = new Map(storedEvents.map((event) => [event.id, JSON.stringify(event)]))
+      const linksBefore = new Set(storedLinks.map(linkId))
+
+      await db.portfolioEvents.bulkDelete([...before.keys()].filter((id) => !eventIds.has(id)))
+      await db.portfolioEventLinks.bulkDelete(storedLinks.filter((l) => !linkIds.has(linkId(l))).map(linkKey) as never)
+      await db.portfolioEvents.bulkPut(events.filter((event) => before.get(event.id) !== JSON.stringify(event)))
+      await db.portfolioEventLinks.bulkPut(links.filter((link) => !linksBefore.has(linkId(link))))
+      await db.settings.put({ key: stateKey(source), value: await currentState(db) })
+    }
+  )
+}
+
+/** An event as it counts, with the user's corrections applied */
+export interface EffectiveEvent extends DbPortfolioEvent {
+  override?: DbPortfolioEventOverride
+  /** The event before corrections */
+  original: DbPortfolioEvent
+  records: Array<
+    | { recordTable: 'brokerageTransactions'; record: BrokerageTransaction }
+    | { recordTable: 'brokerageFundDetails'; record: BrokerageFundDetail }
+  >
+}
+
+export interface PortfolioEvents {
+  /** Newest first */
+  events: EffectiveEvent[]
+  /** Corrections whose records are no longer stored */
+  unusedOverrides: DbPortfolioEventOverride[]
+}
+
+/** Read all events with corrections applied. Later issues should use this, not the table. */
+export async function loadPortfolioEvents(db: LokfiDatabase): Promise<PortfolioEvents> {
+  return db.transaction(
+    'r',
+    [
+      db.brokerageTransactions,
+      db.brokerageFundDetails,
+      db.portfolioEvents,
+      db.portfolioEventLinks,
+      db.portfolioEventOverrides,
+    ],
+    async () => {
+      const [fills, details, events, links, overrides] = await Promise.all([
+        db.brokerageTransactions.toArray(),
+        db.brokerageFundDetails.toArray(),
+        db.portfolioEvents.toArray(),
+        db.portfolioEventLinks.toArray(),
+        db.portfolioEventOverrides.toArray(),
+      ])
+      return applyOverrides(events, links, overrides, fills, details)
+    }
+  )
+}
+
+export function applyOverrides(
+  events: DbPortfolioEvent[],
+  links: DbPortfolioEventLink[],
+  overrides: DbPortfolioEventOverride[],
+  fills: BrokerageTransaction[],
+  details: BrokerageFundDetail[]
+): PortfolioEvents {
+  const find = recordFinder(fills, details)
+  const eventIds = new Set(events.map((event) => event.id))
+  const eventOfRecord = new Map(links.map((link) => [refId(link), link.eventId]))
+
+  const overrideOf = new Map<string, DbPortfolioEventOverride>()
+  const unusedOverrides: DbPortfolioEventOverride[] = []
+  for (const override of [...overrides].sort((a, b) => a.createdAt.localeCompare(b.createdAt))) {
+    // The event ID comes from a record ID, and a broker can renumber its records.
+    const moved = (override.records ?? [])
+      .map(find)
+      .map((ref) => ref && eventOfRecord.get(refId(ref)))
+      .find((id) => id !== undefined)
+    const eventId = eventIds.has(override.eventId) ? override.eventId : moved
+    if (eventId) overrideOf.set(eventId, override)
+    else unusedOverrides.push(override)
+  }
+
+  const fillById = new Map(fills.map((row) => [row.id, row]))
+  const detailById = new Map(details.map((row) => [row.id, row]))
+  const recordsOf = new Map<string, EffectiveEvent['records']>()
+  for (const { eventId, recordTable, recordId } of links) {
+    const list = recordsOf.get(eventId) ?? []
+    recordsOf.set(eventId, list)
+    if (recordTable === 'brokerageTransactions') {
+      const record = fillById.get(recordId)
+      if (record) list.push({ recordTable, record })
+    } else {
+      const record = detailById.get(recordId)
+      if (record) list.push({ recordTable, record })
+    }
+  }
+
+  const effective = events.map((event): EffectiveEvent => {
+    const override = overrideOf.get(event.id)
+    const lastMove = [...(event.cashMoves ?? [])].sort((a, b) => a.at.localeCompare(b.at)).at(-1)
+    const amount = override?.changes.netAmount
+    const review = event.review?.filter(({ kind }) => !override?.reviewed?.includes(kind))
+    return {
+      ...event,
+      ...override?.changes,
+      // The user gives one amount, so it cannot be split over several days.
+      ...(lastMove && amount !== undefined ? { cashMoves: [{ at: lastMove.at, amount }] } : {}),
+      review: review?.length ? review : undefined,
+      override,
+      original: event,
+      records: recordsOf.get(event.id) ?? [],
+    }
+  })
+  effective.sort((a, b) => b.occurredAt.localeCompare(a.occurredAt) || a.id.localeCompare(b.id))
+  return { events: effective, unusedOverrides }
+}
+
+export type Correction = Pick<DbPortfolioEventOverride, 'changes' | 'decision' | 'note'>
+
+/** Save a correction, or confirm the event as it is when nothing is changed. Replaces an earlier one. */
+export async function saveCorrection(db: LokfiDatabase, event: EffectiveEvent, correction: Correction): Promise<void> {
+  const records: NonNullable<DbPortfolioEventOverride['records']> = event.records.map((entry) =>
+    entry.recordTable === 'brokerageTransactions'
+      ? { recordTable: entry.recordTable, recordId: entry.record.id, key: transactionKey(entry.record) }
+      : { recordTable: entry.recordTable, recordId: entry.record.id, key: fundDetailKey(entry.record) }
+  )
+  await db.transaction(
+    'rw',
+    [
+      db.brokerageTransactions,
+      db.brokerageFundDetails,
+      db.portfolioEvents,
+      db.portfolioEventLinks,
+      db.portfolioEventOverrides,
+      db.settings,
+    ],
+    async () => {
+      const others = (event.original.review ?? []).flatMap(({ record }) => (record ? [record] : []))
+      for (const ref of others) records.push({ ...ref, key: await keyOfRecord(db, ref) })
+      const { changes, decision = event.override?.decision, note } = correction
+      await db.portfolioEventOverrides.put({
+        id: event.override?.id ?? crypto.randomUUID(),
+        eventId: event.id,
+        changes,
+        ...(decision ? { decision } : {}),
+        ...(note ? { note } : {}),
+        reviewed: [
+          ...new Set([...(event.override?.reviewed ?? []), ...(event.original.review ?? []).map(({ kind }) => kind)]),
+        ],
+        records: mergeRecords(event.override?.records ?? [], records),
+        createdAt: new Date().toISOString(),
+      })
+      if (decision) await rebuildEvents(db, event.source)
+    }
+  )
+}
+
+/** Undo: the event goes back to what the broker's records say. */
+export async function removeCorrection(db: LokfiDatabase, override: DbPortfolioEventOverride): Promise<void> {
+  const tables = [
+    db.brokerageTransactions,
+    db.brokerageFundDetails,
+    db.portfolioEvents,
+    db.portfolioEventLinks,
+    db.portfolioEventOverrides,
+    db.settings,
+  ]
+  await db.transaction('rw', tables, async () => {
+    await db.portfolioEventOverrides.delete(override.id)
+    if (!override.decision) return
+    for (const source of await db.portfolioEvents.orderBy('source').uniqueKeys())
+      await rebuildEvents(db, String(source))
+  })
+}
+
+async function keyOfRecord(db: LokfiDatabase, { recordTable, recordId }: RecordRef): Promise<string> {
+  if (recordTable === 'brokerageTransactions') {
+    const record = await db.brokerageTransactions.get(recordId)
+    return record ? transactionKey(record) : ''
+  }
+  const record = await db.brokerageFundDetails.get(recordId)
+  return record ? fundDetailKey(record) : ''
+}
+
+type LinkedRecord = NonNullable<DbPortfolioEventOverride['records']>[number]
+
+function mergeRecords(a: LinkedRecord[], b: LinkedRecord[]): LinkedRecord[] {
+  return [...new Map([...a, ...b].map((record) => [refId(record), record])).values()]
+}

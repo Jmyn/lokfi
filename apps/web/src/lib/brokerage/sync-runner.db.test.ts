@@ -127,8 +127,6 @@ const OWN_DATA = [
   'portfolioSnapshots',
   'costBasisOverrides',
   'brokerageCredentials',
-  'portfolioEvents',
-  'portfolioEventLinks',
   'portfolioEventOverrides',
   'portfolioObservations',
   'portfolioObservationPositions',

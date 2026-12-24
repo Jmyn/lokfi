@@ -6,9 +6,11 @@
  * writes no files.
  */
 
+import { classifyFundType, extractSymbolFromDesc } from '../src/lib/brokerage/tiger/tiger-adapter'
 import type { TigerHttpClient } from '../src/lib/brokerage/tiger/tiger-http-client'
 import type {
   TigerAsset,
+  TigerFundDetail,
   TigerPosition,
   TigerPrimeAsset,
   TigerPrimeAssetSegment,
@@ -107,6 +109,33 @@ export function checkPositions(positions: TigerPosition[]): Array<[string, strin
   ]
 }
 
+/** Entry types are Tiger's own labels, printed only when they look like plain words. */
+const LABEL = /^[A-Za-z][A-Za-z /&()-]{1,40}$/
+
+export function checkFundDetails(entries: TigerFundDetail[], account: string): Array<[string, string]> {
+  const content = (e: TigerFundDetail) => [e.type, e.desc, e.amount, e.currency, e.businessDate].join('|')
+  const traded = new Set(entries.filter((e) => e.type === 'Trade').map((e) => extractSymbolFromDesc(e.desc)))
+  const fees = entries.filter((e) => classifyFundType(e.type) === 'FEE')
+  return [
+    ['entry types', [...new Set(entries.map((e) => (LABEL.test(e.type ?? '') ? e.type : '?')))].sort().join(', ')],
+    ['every entry names an account', yesNo(entries.map((e) => !!e.account))],
+    [
+      'the named account is the requested one',
+      yesNo(entries.map((e) => (e.account ? String(e.account) === account : undefined))),
+    ],
+    [
+      'identical entries exist',
+      entries.length === 0 ? 'cannot tell' : new Set(entries.map(content)).size < entries.length ? 'yes' : 'no',
+    ],
+    [
+      'fees name the symbol of a trade',
+      yesNo(fees.map((e) => (traded.size === 0 ? undefined : traded.has(extractSymbolFromDesc(e.desc))))),
+    ],
+  ]
+}
+
+const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10)
+
 export async function printShape(
   client: Pick<TigerHttpClient, 'execute'>,
   account: string,
@@ -117,11 +146,16 @@ export async function printShape(
   print(`Account type by ID format: ${isGlobal ? 'Global' : 'Standard or paper'}`)
 
   const responses = new Map<string, unknown>()
-  const requests: Array<[name: string, method: string, extra?: Record<string, string>]> = [
+  const requests: Array<[name: string, method: string, extra?: Record<string, unknown>]> = [
     ['assets', 'assets'],
     ['prime_assets', 'prime_assets', { base_currency: 'USD' }],
     ['positions', 'positions'],
     ['fund positions', 'positions', { sec_type: 'FUND' }],
+    [
+      'fund details',
+      'fund_details',
+      { fund_type: 'ALL', seg_types: ['SEC'], start_date: daysAgo(365), end_date: daysAgo(-1), limit: 100, start: 0 },
+    ],
   ]
   for (const [name, method, extra] of requests) {
     print(`\n== ${name} ==`)
@@ -169,6 +203,8 @@ export async function printShape(
     const answer = gross === undefined || Number.isNaN(sum) ? undefined : near(sum, gross)
     print(`segment ${category}: grossPositionValue = its listed holdings: ${yesNo([answer])}`)
   }
+  const entries = (responses.get('fund details') as { items?: TigerFundDetail[] } | undefined)?.items ?? []
+  for (const [label, answer] of checkFundDetails(entries, account)) print(`fund details: ${label}: ${answer}`)
   const cnh = segments.flatMap((s) => s.currencyAssets ?? []).filter((asset) => asset.currency === 'CNH')
   print(`CNH cash is zero: ${yesNo(cnh.map((asset) => asset.cashBalance === 0))}`)
 

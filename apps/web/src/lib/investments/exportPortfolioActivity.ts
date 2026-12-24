@@ -101,7 +101,7 @@ const EXCHANGE_TIME_ZONES: Record<string, string> = {
 }
 const dateFormatters = new Map<string, Intl.DateTimeFormat>()
 
-function tradeDate(executedAt: string, currency: string, secType?: string): string {
+export function tradeDate(executedAt: string, currency: string, secType?: string): string {
   const date = new Date(executedAt)
   if (Number.isNaN(date.getTime())) return executedAt.slice(0, 10)
   const timeZone = secType === 'CRYPTO' ? undefined : EXCHANGE_TIME_ZONES[currency]

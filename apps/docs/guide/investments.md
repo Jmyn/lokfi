@@ -71,6 +71,22 @@ The Signals tab shows a **9 Sig Lite** indicator for TQQQ (3x leveraged Nasdaq) 
 
 > **Note:** This is the Lite variant — no plan setup, no calendar-quarter alignment, no rebalance triggers. It's a pure market-read indicator. The 91-day rolling window is a proxy for Kelly's exact quarterly cadence.
 
+### Review
+
+Brokers describe one trade in several records: the trade itself, the cash that left your account and the fees. Lokfi puts these together so each trade, payment and transfer counts once. The **Review** tab lists what it could not settle, and the number on the tab tells you how many questions are open.
+
+- **Events to review** — Each one says what is unclear and shows the broker's records behind it. Confirm it, choose between the options, or use **Edit** to set the type, units or cash amount.
+- **Answered** — Everything you confirmed or changed. **Undo** goes back to what the broker sent. Answers are kept when you sync, run a Full Sync or restore a backup, and your broker's records are never changed.
+- **Balance check** — Takes your cash and units from an earlier snapshot, adds every event since, and compares the result with what the broker reports now. An unexplained difference usually means an entry is missing or was classified wrongly. It needs two complete snapshots.
+
+Answers in this tab do not change the other tabs yet. Holdings, Dividends, Transactions and the export still show the broker's records.
+
+**Known limits**
+- Tiger's cash entries are only available for the securities part of the account, so futures and fund cash cannot be checked.
+- Amounts of futures trades stay unknown, because Tiger's record leaves out the contract size.
+- Options are assumed to cover 100 shares per contract.
+- An option that expires without a broker entry is shown as **Option expired** in the balance check.
+
 ### Currency
 
 Toggle between your preferred currency (SGD, USD, etc.) or view values in their original currency using the currency selector. All values are converted using current exchange rates.

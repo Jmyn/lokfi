@@ -1,0 +1,48 @@
+# Portfolio events
+
+An event is one thing that happened: a trade, dividend, fee, transfer, conversion or option assignment. Brokers spread one event over several records, so adding the records up counts money twice. `normalizeEvents` in `apps/web/src/lib/investments/events` combines them.
+
+Read events with `loadPortfolioEvents`, which applies the user's corrections. Do not read `portfolioEvents` directly.
+
+## Storage
+
+- `brokerageTransactions` and `brokerageFundDetails` hold what the broker sent. Events never change them.
+- `portfolioEvents` and `portfolioEventLinks` are derived. They are rebuilt after every sync, when `EVENT_RULES_VERSION` changes and after a restore. The save transaction of a sync marks them outdated, so an interrupted rebuild is repeated on the next visit.
+- `portfolioEventOverrides` holds the user's answers. Only the user changes these. An answer remembers the ID and content of its records, so it still applies if the broker renumbers them.
+
+An event ID comes from its main record: `trade:<record ID>` for a fill, `cash:<record ID>` for anything else. It contains broker record IDs, so an export must replace it.
+
+## Fields
+
+- `quantity` is signed: positive adds units. `netAmount` is the signed effect on cash after fees and taxes. Missing means unknown, never zero.
+- `cashMoves` lists the parts of `netAmount` with their dates, when any of it was booked on another day than the trade.
+- `amountSource: 'estimate'` means the amount was calculated from a fill because no cash entry exists yet.
+- `accountId` is the source and segment, such as `tiger:SEC`. It is not the broker's account number.
+- `groupId` joins events that belong together but stay separate: both legs of a conversion, or an assignment and its shares.
+
+## Tiger
+
+The cash ledger is the authority on cash, and the filled orders on units.
+
+1. A fill matches a ledger trade with the same symbol, side and currency, at most one day apart, whose amount agrees with quantity x price x multiplier, with or without the commission. Amount and date alone never match.
+2. Several entries can add up to one fill, and one entry to several fills.
+3. The commission in a fill is never added to a ledger amount. If the ledger amount already contains it, it is reported as `fees`. Fee entries of the same symbol and day join the trade when only one trade fits; otherwise they stay separate events.
+4. A fill and an entry that are up to five days apart or differ in amount are a question for the user. Until it is answered, only the ledger entry counts as cash.
+5. A fill without an entry gets an estimated amount. It becomes a question once the ledger covers three more days.
+6. An assignment or exercise is paired with a share trade at the strike price within three days, if exactly one contract and trade fit.
+7. Conversion legs of one day are paired if the rates agree within 2%.
+
+## Crypto.com
+
+Fills carry their price and fee, so they are the authority. Journal entries of the same trade are evidence. USD is cash; every other currency is counted in units, and a fee paid in the traded token reduces the units.
+
+## Balance check
+
+`bridgeBalances` compares opening balance plus events with the closing balance, for cash by source, segment and currency, and for units by source and security. Tolerances are 0.05 for cash and 0.000001 for units. Events with a time are compared with the moment the broker was read; ledger entries have only a date and are compared with the New York trading date. Units count at the time of the fill, and cash on the day the ledger booked it, separately for each entry. An entry of the trade day takes the time of the fill. A missing balance gives no result. A holding that is absent from a complete observation counts as zero.
+
+## Not verified on a real account
+
+- The names Tiger uses for assignments, exercises, expiries and corporate actions. Unknown names become questions.
+- Whether Tiger names the account on each ledger entry. Without it, identical entries are a question.
+- Whether Tiger's cash balance changes on the ledger's booking day, as the balance check assumes, or already at the trade.
+- Whether fee entries name the symbol of their trade. Without it, they stay separate events.

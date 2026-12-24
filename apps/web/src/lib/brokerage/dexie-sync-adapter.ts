@@ -15,6 +15,7 @@ import type {
 } from '@lokfi/brokerage-core'
 import type { Table } from 'dexie'
 import type { LokfiDatabase } from '../db/db'
+import { fundDetailKey, transactionKey } from './record-keys'
 import type { SyncDatabase } from './sync-orchestrator'
 
 /**
@@ -26,24 +27,46 @@ import type { SyncDatabase } from './sync-orchestrator'
  */
 export type RefreshPolicy = 'replace-days' | 'keep-all'
 
-// Content-based dedup: defend against the provider returning the same order
-// with different IDs across sync runs (e.g. from API pagination changes or
-// chunk-boundary straddling). Uses symbol + action + qty + price + date as
-// the natural business key for a trade fill.
-const transactionKey = (t: BrokerageTransaction) =>
-  `${t.source}|${t.symbol}|${t.secType ?? 'STK'}|${t.action}|${t.quantity}|${t.price}|${t.executedAt}`
+interface Reconciled<T> {
+  /** Fetched rows that describe an entry not stored yet */
+  added: T[]
+  /** Fetched rows stored under the same ID, with the stored version */
+  known: Array<{ fetched: T; stored: T }>
+}
 
-const fundDetailKey = (fd: BrokerageFundDetail) =>
-  `${fd.source}|${fd.symbol ?? ''}|${fd.businessDate}|${fd.amount}|${fd.classifiedType}`
+/**
+ * Tell new rows from ones already stored, without losing genuine repeats.
+ *
+ * A broker may return a stored entry under a new ID, so a row with an unknown
+ * ID is compared by content. It is new only if the answer holds more rows with
+ * that content than the database does: two equal fees are two fees. This needs
+ * a complete answer for the days it covers, which providers guarantee.
+ */
+export function reconcileRows<T extends { id: string }>(
+  fetched: T[],
+  stored: T[],
+  keyOf: (row: T) => string
+): Reconciled<T> {
+  const storedById = new Map(stored.map((row) => [row.id, row]))
+  const unmatched = new Map(stored.map((row) => [row.id, keyOf(row)]))
+  const known: Reconciled<T>['known'] = []
+  const candidates: T[] = []
+  for (const row of new Map(fetched.map((row) => [row.id, row])).values()) {
+    const match = storedById.get(row.id)
+    if (match) {
+      known.push({ fetched: row, stored: match })
+      unmatched.delete(row.id)
+    } else candidates.push(row)
+  }
 
-function dedupeBy<T>(rows: T[], keyOf: (row: T) => string): T[] {
-  const seen = new Set<string>()
-  return rows.filter((row) => {
-    const key = keyOf(row)
-    if (seen.has(key)) return false
-    seen.add(key)
-    return true
+  const renumbered = new Map<string, number>()
+  for (const key of unmatched.values()) renumbered.set(key, (renumbered.get(key) ?? 0) + 1)
+  const added = candidates.filter((row) => {
+    const left = renumbered.get(keyOf(row)) ?? 0
+    if (left > 0) renumbered.set(keyOf(row), left - 1)
+    return left === 0
   })
+  return { added, known }
 }
 
 /** Reads and writes the records of one source; never touches another source's. */
@@ -78,51 +101,33 @@ export class DexieSyncAdapter implements SyncDatabase {
 
   async appendTransactions(transactions: BrokerageTransaction[]): Promise<void> {
     if (transactions.length === 0) return
-
-    const deduped = dedupeBy(transactions, transactionKey)
-
-    // Cross-check against existing records in the DB (streamed to avoid
-    // loading the entire table into memory for large histories).
-    const existingKeys = new Set<string>()
-    await this.db.brokerageTransactions.each((t) => {
-      existingKeys.add(transactionKey(t))
-    })
-    const toInsert = deduped.filter((t) => !existingKeys.has(transactionKey(t)))
-
-    if (toInsert.length > 0) {
-      await this.db.brokerageTransactions.bulkPut(toInsert)
-    }
+    await this.append(this.db.brokerageTransactions, transactions, transactionKey)
   }
 
-  async appendFundDetails(actions: BrokerageFundDetail[]): Promise<void> {
-    if (actions.length === 0) return
+  async appendFundDetails(fundDetails: BrokerageFundDetail[]): Promise<void> {
+    if (fundDetails.length === 0) return
+    await this.append(this.db.brokerageFundDetails, fundDetails, fundDetailKey, (stored, { repeatIds, tradeId }) => {
+      const same = tradeId === stored.tradeId && String(repeatIds ?? '') === String(stored.repeatIds ?? '')
+      return same ? stored : { ...stored, repeatIds, tradeId }
+    })
+  }
 
-    // Tiger returns the same trade once per linked account
-    const deduped = dedupeBy(actions, fundDetailKey)
-
-    // Load existing records in the covered date range to detect cross-sync duplicates
-    const dates = deduped.map((fd) => fd.businessDate).filter(Boolean) as string[]
-    if (dates.length === 0) {
-      await this.db.brokerageFundDetails.bulkPut(deduped)
-      return
-    }
-
-    const minDate = dates.reduce((a, b) => (a < b ? a : b))
-    const maxDate = dates.reduce((a, b) => (a > b ? a : b))
-    const sourceSet = new Set(deduped.map((fd) => fd.source))
-
-    const existing = await this.db.brokerageFundDetails
-      .where('businessDate')
-      .between(minDate, maxDate, true, true)
-      .filter((fd) => sourceSet.has(fd.source))
-      .toArray()
-
-    const existingKeys = new Set(existing.map(fundDetailKey))
-    const toInsert = deduped.filter((fd) => !existingKeys.has(fundDetailKey(fd)))
-
-    if (toInsert.length > 0) {
-      await this.db.brokerageFundDetails.bulkPut(toInsert)
-    }
+  /**
+   * Add new rows and corrected ones. A stored row whose content is unchanged
+   * stays as it is, because it may carry details the fetched one lacks.
+   */
+  private async append<T extends { id: string }>(
+    table: Table<T>,
+    fetched: T[],
+    keyOf: (row: T) => string,
+    merge: (stored: T, fetched: T) => T = (stored) => stored
+  ): Promise<void> {
+    const stored = await table.where('source').equals(this.source).toArray()
+    const { added, known } = reconcileRows(fetched, stored, keyOf)
+    const changed = known
+      .map((row) => (keyOf(row.fetched) === keyOf(row.stored) ? merge(row.stored, row.fetched) : row.fetched))
+      .filter((row, i) => row !== known[i].stored)
+    await table.bulkPut([...added, ...changed])
   }
 
   /** Store trades from a full sync, overwriting older versions of the same records. */
@@ -142,7 +147,7 @@ export class DexieSyncAdapter implements SyncDatabase {
     dateOf: (row: T) => string,
     policy: RefreshPolicy
   ): Promise<void> {
-    const fresh = dedupeBy(fetched, keyOf)
+    const fresh = [...new Map(fetched.map((row) => [row.id, row])).values()]
     const stored = await table.where('source').equals(this.source).toArray()
 
     if (policy === 'replace-days') {
@@ -152,8 +157,8 @@ export class DexieSyncAdapter implements SyncDatabase {
       return
     }
 
-    const storedIdByKey = new Map(stored.map((row) => [keyOf(row), row.id]))
-    await table.bulkPut(fresh.filter((row) => (storedIdByKey.get(keyOf(row)) ?? row.id) === row.id))
+    const { added, known } = reconcileRows(fresh, stored, keyOf)
+    await table.bulkPut([...added, ...known.map((row) => row.fetched)])
   }
 
   /**
