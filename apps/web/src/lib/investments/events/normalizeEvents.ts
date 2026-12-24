@@ -360,12 +360,15 @@ function findSplit<T>(rows: T[], amountOf: (row: T) => number, target: number, t
 
 function ledgerEvents(fills: BrokerageTransaction[], details: BrokerageFundDetail[], decisions: Decisions): Draft[] {
   const facts = fills.map(fillFacts)
+  /** Without the repeats of an entry that the user counts once: nothing may use those. */
+  const repeatIdsOf = (detail: BrokerageFundDetail) =>
+    decisions.countOnce.has(detail.id) ? [] : (detail.repeatIds ?? [])
   const postings = details
     .filter((detail) => detail.classifiedType === 'TRADE')
     .flatMap((detail) => {
       const action = detail.action ?? (detail.amount < 0 ? 'BUY' : 'SELL')
       const base = { detail, action, day: dayNumber(detail.businessDate), name: compact(detail.symbol) }
-      const repeats = (detail.repeatIds ?? []).map((id): Posting => ({ ...base, id, isRepeat: true }))
+      const repeats = repeatIdsOf(detail).map((id): Posting => ({ ...base, id, isRepeat: true }))
       return [{ ...base, id: detail.id, isRepeat: false }, ...repeats]
     })
 
@@ -387,11 +390,13 @@ function ledgerEvents(fills: BrokerageTransaction[], details: BrokerageFundDetai
     if (fact && openFills.has(fact) && group.length > 0) match(fact, group)
   }
 
+  const isSeparate = (fact: FillFacts, posting: Posting) =>
+    decisions.separate.has(`${fact.fill.id}|${posting.detail.id}`)
   const mayMatch = (fact: FillFacts, posting: Posting, days: number) =>
     sameSide(fact, posting) &&
     sameInstrument(fact, posting) &&
     dayGap(fact, posting) <= days &&
-    !decisions.separate.has(`${fact.fill.id}|${posting.detail.id}`)
+    !isSeparate(fact, posting)
 
   // One entry per fill, closest first. Equal trades pair off one to one.
   const isCombination = ({ fill }: FillFacts) => fill.secType === 'MLEG'
@@ -406,7 +411,14 @@ function ledgerEvents(fills: BrokerageTransaction[], details: BrokerageFundDetai
       }))
       .filter(({ gap }) => gap <= fact.tolerance)
   )
-  pairs.sort((a, b) => a.days - b.days || a.gap - b.gap || byId(a.fact.fill, b.fact.fill) || byId(a.posting, b.posting))
+  pairs.sort(
+    (a, b) =>
+      a.days - b.days ||
+      a.gap - b.gap ||
+      Number(a.posting.isRepeat) - Number(b.posting.isRepeat) ||
+      byId(a.fact.fill, b.fact.fill) ||
+      byId(a.posting, b.posting)
+  )
   for (const { fact, posting } of pairs) {
     if (openFills.has(fact) && openPostings.has(posting)) match(fact, [posting])
   }
@@ -418,7 +430,11 @@ function ledgerEvents(fills: BrokerageTransaction[], details: BrokerageFundDetai
     if (isCombination(fact)) {
       // The ledger has one entry for each leg, bought or sold, which together make the net price.
       const legs = [...openPostings].filter(
-        (p) => sameInstrument(fact, p) && p.detail.currency === fill.currency && dayGap(fact, p) <= MATCH_DAYS
+        (p) =>
+          sameInstrument(fact, p) &&
+          p.detail.currency === fill.currency &&
+          dayGap(fact, p) <= MATCH_DAYS &&
+          !isSeparate(fact, p)
       )
       const split = findSplit(legs, (p) => p.detail.amount, fill.action === 'BUY' ? -gross : gross, tolerance)
       if (split) match(fact, split)
@@ -465,11 +481,16 @@ function ledgerEvents(fills: BrokerageTransaction[], details: BrokerageFundDetai
   }
 
   // Trades tell whether identical entries are real: a fill needs them, or is complete without them.
-  const repeats = postings.filter((p) => p.isRepeat)
-  const needed = repeats.filter((p) => !openPostings.has(p)).length
-  const spare = repeats.filter(
-    (p) => openPostings.has(p) && !postings.some((q) => q.detail === p.detail && !q.isRepeat && openPostings.has(q))
-  ).length
+  // Only independent trades count, however many repeats one of them has.
+  const evidence = (shows: (posting: Posting) => boolean) => {
+    const found = [...matched].flatMap(([fillId, group]) =>
+      group.filter((p) => shows(p)).map((p) => ({ fillId, entryId: p.detail.id }))
+    )
+    return Math.min(new Set(found.map((f) => f.fillId)).size, new Set(found.map((f) => f.entryId)).size)
+  }
+  const spareRepeats = new Set([...openPostings].filter((p) => p.isRepeat).map((p) => p.detail))
+  const needed = evidence((p) => p.isRepeat)
+  const spare = evidence((p) => spareRepeats.has(p.detail))
   const areReal = needed >= MIN_REPEAT_EVIDENCE && spare === 0
   const areCopies = spare >= MIN_REPEAT_EVIDENCE && needed === 0
 
@@ -485,7 +506,7 @@ function ledgerEvents(fills: BrokerageTransaction[], details: BrokerageFundDetai
     sameSide(fact, posting) &&
     dayGap(fact, posting) <= MATCH_DAYS &&
     amountGap(fact, posting.detail.amount) <= fact.tolerance &&
-    !decisions.separate.has(`${fact.fill.id}|${posting.detail.id}`)
+    !isSeparate(fact, posting)
 
   for (const fact of facts) {
     const { fill, gross } = fact
@@ -599,7 +620,7 @@ function ledgerEvents(fills: BrokerageTransaction[], details: BrokerageFundDetai
     }
   }
 
-  const feeRows = attributeFees(drafts, details, matched, (d) => areReal && !decisions.countOnce.has(d.id))
+  const feeRows = attributeFees(drafts, details, matched, (detail) => (areReal ? repeatIdsOf(detail) : []))
   for (const detail of details) {
     const isTrade = detail.classifiedType === 'TRADE'
     const open = postings.filter((p) => p.detail === detail && openPostings.has(p))
@@ -614,9 +635,9 @@ function ledgerEvents(fills: BrokerageTransaction[], details: BrokerageFundDetai
     }
 
     // Repeats that a fill has already explained are not in question.
-    const repeats = isTrade ? open.filter((p) => p.isRepeat).map((p) => p.id) : (detail.repeatIds ?? [])
+    const repeats = isTrade ? open.filter((p) => p.isRepeat).map((p) => p.id) : repeatIdsOf(detail)
     if (repeats.length === 0) continue
-    if (decisions.countAll.has(detail.id) || (areReal && !decisions.countOnce.has(detail.id))) {
+    if (decisions.countAll.has(detail.id) || areReal) {
       const extra = repeats.map((id) => draftOf(detail, id))
       drafts.push(...extra)
       if (isTrade && !decisions.countAll.has(detail.id)) for (const draft of extra) flag(draft, { kind: 'no_fill' })
@@ -642,7 +663,7 @@ function attributeFees(
   drafts: Draft[],
   details: BrokerageFundDetail[],
   matched: Map<string, Posting[]>,
-  repeatsAreReal: (detail: BrokerageFundDetail) => boolean
+  realRepeats: (detail: BrokerageFundDetail) => string[]
 ): Set<string> {
   const used = new Set<string>()
   const tradesOn = new Map<string, Draft[]>()
@@ -653,12 +674,14 @@ function attributeFees(
     tradesOn.set(key, [...(tradesOn.get(key) ?? []), draft])
   }
   for (const detail of details) {
-    if (eventType(detail) !== 'FEE' || !detail.symbol || (detail.repeatIds && !repeatsAreReal(detail))) continue
+    if (eventType(detail) !== 'FEE' || !detail.symbol) continue
+    const extra = realRepeats(detail).length
+    if (detail.repeatIds && extra === 0) continue
     if (/dividend|corporate|adr|custody/i.test(detail.rawType)) continue
     const trades = tradesOn.get(`${detail.symbol}|${detail.currency}|${detail.businessDate.slice(0, 10)}`) ?? []
     if (trades.length !== 1 || !matched.has(trades[0].refs[0].recordId)) continue
     const [{ event, refs }] = trades
-    const amount = detail.amount * (1 + (detail.repeatIds?.length ?? 0))
+    const amount = detail.amount * (1 + extra)
     event.fees = tidy((event.fees ?? 0) - amount)
     event.netAmount = tidy((event.netAmount ?? 0) + amount)
     const day = detail.businessDate.slice(0, 10)

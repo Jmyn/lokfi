@@ -154,6 +154,25 @@ describe('a trade and its cash entries', () => {
     expect(questions(events)).toEqual([])
   })
 
+  it('keeps a combination apart from an entry the user separated from it', () => {
+    const spread = fill('m', { secType: 'MLEG', quantity: 2, price: -0.4 })
+    const legs = [bought('1', -120), entry('2', 'TRADE', 200, { symbol: 'AAA', action: 'SELL' })]
+    const separate: DbPortfolioEventOverride = {
+      id: 'o',
+      eventId: 'trade:tiger_m',
+      changes: {},
+      decision: 'separate',
+      records: [
+        { recordTable: 'brokerageTransactions', recordId: 'tiger_m', key: '' },
+        { recordTable: 'brokerageFundDetails', recordId: 'tiger_fund_1', key: '' },
+      ],
+      createdAt: '2026-06-20T00:00:00.000Z',
+    }
+    const { events } = run([spread], legs, [separate])
+    expect(get(events, 'cash:tiger_fund_1')).toMatchObject({ netAmount: -120 })
+    expect(get(events, 'cash:tiger_fund_2')).toMatchObject({ netAmount: 200 })
+  })
+
   it('uses the multiplier of an option and recognises a full contract name', () => {
     const identifier = 'AAA   261218C00150000'
     const { events } = run(
@@ -243,6 +262,36 @@ describe('identical cash entries the broker could not tell apart', () => {
     const { events } = run([fill('1')], [bought('1', -500, { repeatIds: ['tiger_fund_1b'] })])
     expect(events).toMatchObject([{ quantity: 10, netAmount: -1000 }])
     expect(questions(events)).toEqual([])
+  })
+
+  it('are never used once the user has counted the entry once', () => {
+    const half = bought('1', -500, { repeatIds: ['tiger_fund_1b'] })
+    const once: DbPortfolioEventOverride = {
+      id: 'o',
+      eventId: 'cash:tiger_fund_1',
+      changes: {},
+      reviewed: ['repeated_entry'],
+      records: [{ recordTable: 'brokerageFundDetails', recordId: 'tiger_fund_1', key: '' }],
+      createdAt: '2026-06-20T00:00:00.000Z',
+    }
+    const { events } = run([fill('1')], [half], [once])
+    expect(cashOf(events)).toBe(-500)
+    expect(questions(events)).toEqual(['possible_same_trade'])
+  })
+
+  it.each([
+    ['real', -250],
+    ['copies', -1000],
+  ])('need more than one trade with many repeats to be taken as %s', (_case, amount) => {
+    const { events } = run(
+      [fill('1')],
+      [
+        bought('1', amount, { repeatIds: ['b', 'c', 'd'] }),
+        entry('fee', 'FEE', -100, { symbol: undefined, repeatIds: ['e'] }),
+      ]
+    )
+    expect(cashOf(events)).toBe(-1100)
+    expect(get(events, 'cash:tiger_fund_fee')?.review).toEqual([{ kind: 'repeated_entry' }])
   })
 
   describe('of other kinds follow what the trades show', () => {
