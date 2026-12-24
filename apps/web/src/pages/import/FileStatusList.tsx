@@ -266,7 +266,7 @@ const BUILTIN_PARSER_LABELS = new Set([
   'CDC Debit',
   'Generic CSV',
   'Generic PDF',
-  'OCBC Credit',
+  'OCBC Credit PDF',
   'Citibank Credit PDF',
   'Amex Credit PDF',
 ])

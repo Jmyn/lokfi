@@ -42,7 +42,19 @@ TEST USER XXXX-XXXXXX-12345 02.01.2026
 Details Foreign Spending Amount S$
 07.12.25 OCBC SAMPLE MARKET 25.00`,
   ],
-])('auto-detects %s with OCBC in its transaction description', async (label, text) => {
+  [
+    'OCBC Credit PDF',
+    `OCBC Bank
+STATEMENT DATE PAYMENT DUE DATE
+01-01-2026 24-01-2026
+TRANSACTION DATE DESCRIPTION AMOUNT (SGD)
+OCBC 90°N CARD
+TEST USER 0000-0000-0000-1234
+LAST MONTH'S BALANCE 0.00
+07/12 SAMPLE MARKET 25.00
+TOTAL AMOUNT DUE 25.00`,
+  ],
+])('auto-detects %s when the statement mentions OCBC', async (label, text) => {
   parsePdf.mockResolvedValueOnce(text)
   const file = new File([''], 'statement.pdf', { type: 'application/pdf' })
   file.arrayBuffer = async () => new ArrayBuffer(0)
