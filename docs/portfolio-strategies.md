@@ -27,6 +27,8 @@ Entries apply in order of New York date, then of saving. A holding assigned on a
 - `strategyFlows` gives money in and out of each strategy. A transfer is `internal` and adds up to zero; deposits and withdrawals are `external`. Trades and income inside a strategy are not flows.
 - `strategyIncome` separates income that stayed from income that was paid out.
 
+Cash of an event counts from the day the broker booked it, separately for each booking day.
+
 ## Checks
 
 - A place cannot give more than it holds, at any date.
@@ -44,6 +46,8 @@ Available is the smaller of these two, and never below zero:
 - the broker's own available cash, less strategy cash the broker does not already hold
 
 The broker holds `lockedCash` plus `cashInTransit`. Strategy cash with `heldByBroker` is taken to be part of it. An unreported balance makes everything unknown, not zero.
+
+A broker can switch between one overall balance and one for each segment. Lokfi does not guess which segment assigned cash is in. The old account is then `account_changed`, and nothing in that broker and currency is shown as available until the user moves the assigned cash.
 
 Balances outside Lokfi are entered by the user. They are never part of a total or of available cash.
 

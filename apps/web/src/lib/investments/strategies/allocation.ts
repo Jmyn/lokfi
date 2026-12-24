@@ -143,6 +143,10 @@ export type AllocationState =
   | 'too_much_money'
   /** The broker gave no price or balance to compare with */
   | 'unknown'
+  /** Assigned cash of an account the broker now reports under another account, such as its segments */
+  | 'account_changed'
+  /** Cash of the same broker and currency is `account_changed`, so what is available cannot be told */
+  | 'unclear'
 
 export interface HoldingAllocation extends SnapshotHolding {
   parts: Array<{ strategyId: string; units: number; amount: number; value?: number }>
@@ -167,7 +171,7 @@ export interface CashAllocation extends SnapshotCash {
   otherBrokerHeld: number
   /** Can be negative when more is assigned than there is */
   unassigned?: number
-  /** Free for anything: neither assigned nor held by the broker. Never below zero. */
+  /** Free for anything: neither assigned nor held by the broker. Never below zero. Absent when not known. */
   available?: number
   state: AllocationState
 }
@@ -200,12 +204,22 @@ export function allocatePortfolio(snapshot: PortfolioSnapshot, entries: DbStrate
   }
 
   const holdings = snapshot.holdings.map((holding) => allocateHolding(holding, take(holding.asset)))
-  const cash = snapshot.cash.map((row) => allocateCash(row, take(row.asset)))
+  let cash = snapshot.cash.map((row) => allocateCash(row, take(row.asset)))
   // What is left is assigned but no longer reported. A complete holdings list leaves out what is gone.
   for (const balances of byAsset.values()) {
     const { asset, currency = '' } = balances[0]
-    if (asset.kind === 'cash') cash.push(allocateCash({ asset, currency: asset.currency }, balances))
-    else {
+    if (asset.kind === 'cash') {
+      const isSame = (row: SnapshotCash) => row.asset.source === asset.source && row.currency === asset.currency
+      const orphan = { asset, currency: asset.currency }
+      if (!snapshot.cash.some(isSame)) cash.push(allocateCash(orphan, balances))
+      else {
+        // The money is in the other accounts, but only the user can say in which one the assigned part is.
+        cash = cash.map((row) =>
+          isSame(row) && row.state !== 'account_changed' ? { ...row, available: undefined, state: 'unclear' } : row
+        )
+        cash.push({ ...allocateCash({ ...orphan, balance: 0 }, balances), state: 'account_changed' })
+      }
+    } else {
       const symbol = asset.securityKey.slice(asset.securityKey.indexOf(':') + 1)
       holdings.push(allocateHolding({ asset, symbol, currency, quantity: 0, value: 0 }, balances))
     }

@@ -334,6 +334,10 @@ const PROBLEMS: Partial<Record<AllocationState, string>> = {
     'More units are assigned than you hold. If you sold some, assign the sale above. Otherwise move the extra units back to Unassigned.',
   too_much_money: 'More is assigned than this is worth now. Move the difference back to Unassigned.',
   unknown: 'Your broker gave no price or balance, so this cannot be checked.',
+  account_changed:
+    'Your broker now reports this cash under another account. Move it back to Unassigned here, then assign it again from the account it is in now.',
+  unclear:
+    'Strategy cash in this currency is still assigned to an account your broker no longer reports, see below. Until you move it, Lokfi cannot say what is available.',
 }
 
 type RowProps<T> = { row: T; strategies: DbStrategy[]; balances: PlaceBalance[] }

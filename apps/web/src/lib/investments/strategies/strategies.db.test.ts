@@ -300,6 +300,34 @@ describe('cash', () => {
     expect(await rowOf()).toMatchObject({ available: 0, state: 'too_much_money', unassigned: -1300 })
   })
 
+  it.each([
+    ['segments', undefined, 'SEC'],
+    ['an overall balance', 'SEC', undefined],
+  ])('withholds available cash when the broker switches to %s, until the user reassigns it', async (_, old, now) => {
+    const overall = cash(5000, { id: 'tiger_USD', segType: undefined })
+    const parts = [cash(4500), cash(500, { id: 'tiger_USD_C', segType: 'FUT' })]
+    const rows = (segment?: string) => (segment ? parts : [overall])
+    await hold([], rows(old))
+    const place: StrategyPlace = { strategyId: a, holds: ['protected'] }
+    const move = (asset: AssetRef, from?: StrategyPlace, to?: StrategyPlace) => {
+      tick()
+      return recordMove(db, { asset, measure: 'amount', quantity: 1000, from, to, date: '2026-12-10' })
+    }
+    await move(cashAsset('tiger', 'USD', old), undefined, place)
+    expect((await split()).cash.reduce((sum, row) => sum + (row.available ?? 0), 0)).toBe(4000)
+
+    await hold([], now ? [overall, ...parts] : rows(now))
+    const changed = (await split()).cash
+    expect(changed.at(-1)).toMatchObject({ state: 'account_changed', assigned: 1000, available: 0 })
+    for (const row of changed.slice(0, -1)) expect(row).toMatchObject({ state: 'unclear', available: undefined })
+
+    await move(cashAsset('tiger', 'USD', old), place)
+    await move(cashAsset('tiger', 'USD', now), undefined, place)
+    const settled = (await split()).cash
+    expect(settled.map((row) => row.state)).toEqual(settled.map(() => 'ok'))
+    expect(settled.reduce((sum, row) => sum + (row.available ?? 0), 0)).toBe(4000)
+  })
+
   it('treats an unreported balance as unknown', async () => {
     await money(1000, { strategyId: a })
     await hold([], [cash(0, { cashBalance: undefined })])
@@ -394,6 +422,43 @@ describe('events', () => {
     const after = await split()
     expect(partsOf(after)).toEqual({ [a]: 104, rest: 5 })
     expect(cashOf(after)).toEqual({ rest: 4100 })
+  })
+
+  it('counts cash from each day it was booked', async () => {
+    await units(100, a)
+    await money(2000, { strategyId: a })
+    tick('2026-12-12T22:00:00.000Z')
+    await db.brokerageTransactions.add({ ...fill('m1', 'BUY', 10, '2026-12-11T15:00:00.000Z'), commission: 2 })
+    await db.brokerageFundDetails.bulkAdd([
+      entry('m1', -300, '2026-12-11', { action: 'BUY' }),
+      entry('m2', -702, '2026-12-12', { action: 'BUY' }),
+    ])
+    await refreshPortfolioEvents(db)
+    await observe('2026-12-11', 110, 4700)
+    await hold([position('BILL', 110)], [cash(3998)])
+    const event = await eventOf('m1')
+    expect(event.cashMoves).toHaveLength(2)
+
+    // In two steps, so that the second has to find what is left of each day
+    await assignEvent(db, event, { strategyId: a, units: 4, cash: { strategyId: a } })
+    tick()
+    await assignEvent(db, await eventOf('m1'), { strategyId: b, cash: null })
+    expect(await open()).toEqual([])
+    const spent = (await loadStrategyData(db)).entries
+      .filter((e) => e.kind === 'event' && e.asset.kind === 'cash')
+      .map((e) => [e.date, e.to?.strategyId, e.quantity])
+    expect(spent).toHaveLength(4)
+    expect(spent).toEqual(
+      expect.arrayContaining([
+        ['2026-12-11', a, -120],
+        ['2026-12-12', a, -280.8],
+        ['2026-12-11', b, -180],
+        ['2026-12-12', b, -421.2],
+      ])
+    )
+    const then = (await allocateObservation(db, '2026-12-11')) as PortfolioAllocation
+    expect(cashOf(then)).toEqual({ [a]: 1880, rest: 2820 })
+    expect(cashOf(await split())).toEqual({ [a]: 1599.2, rest: 2398.8 })
   })
 
   it('records dividends that stay and dividends that are paid out', async () => {

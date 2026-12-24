@@ -244,39 +244,25 @@ export interface EventAssignment {
  */
 export async function assignEvent(db: LokfiDatabase, event: EffectiveEvent, input: EventAssignment): Promise<void> {
   await inTransaction(db, async () => {
-    const { holding, cash, unitsLeft = 0, cashLeft = 0 } = await openParts(db, event)
+    const { holding, cash, postings, unitsLeft = 0 } = await openParts(db, event)
     const all = Math.abs(unitsLeft)
     if (input.units !== undefined && !(input.units > 0 && input.units <= all + UNIT_TOLERANCE)) {
       throw new StrategyError(`Enter a number of units up to ${all}.`)
     }
     const units = input.units === undefined ? unitsLeft : Math.sign(unitsLeft) * Math.min(input.units, all)
-    let amount = cashLeft
-    if (units !== unitsLeft) {
-      amount = tidy((cashLeft * units) / unitsLeft)
-      if (cash.kind === 'cash') amount = Math.round(amount * 100) / 100
+    const shareOf = (amount: number) => {
+      if (units === unitsLeft) return amount
+      const share = tidy((amount * units) / unitsLeft)
+      return cash.kind === 'cash' ? Math.round(share * 100) / 100 : share
     }
 
     const link = { event: eventRef(event) }
     const own: StrategyPlace = { strategyId: input.strategyId }
     const place = input.cash
     const inside = place?.strategyId === input.strategyId
-    const cashEntry = {
-      ...link,
-      ...datesOf(
-        event.cashMoves
-          ?.map(({ at }) => at)
-          .sort()
-          .at(-1) ?? event.occurredAt
-      ),
-      asset: cash,
-      measure: cash.kind === 'cash' ? ('amount' as const) : ('units' as const),
-      currency: event.currency,
-    }
-    const transfer = { ...cashEntry, kind: 'move' as const, quantity: Math.abs(amount) }
     const other = place ?? undefined
 
     const entries: NewEntry[] = []
-    if (amount < 0 && !inside) entries.push({ ...transfer, from: other, to: own })
     if (units !== 0 && holding) {
       entries.push({
         ...link,
@@ -290,9 +276,22 @@ export async function assignEvent(db: LokfiDatabase, event: EffectiveEvent, inpu
         value: inKindValue(event, units),
       })
     }
-    if (amount !== 0)
+    // Cash counts from the day it was booked, which can differ from the trade and span several days
+    for (const { at, amount: left } of postings) {
+      const amount = shareOf(left)
+      if (amount === 0) continue
+      const cashEntry = {
+        ...link,
+        ...datesOf(at),
+        asset: cash,
+        measure: cash.kind === 'cash' ? ('amount' as const) : ('units' as const),
+        currency: event.currency,
+      }
+      const transfer = { ...cashEntry, kind: 'move' as const, quantity: Math.abs(amount) }
+      if (amount < 0 && !inside) entries.push({ ...transfer, from: other, to: own })
       entries.push({ ...cashEntry, kind: 'event', quantity: amount, to: inside ? (place as StrategyPlace) : own })
-    if (amount > 0 && !inside) entries.push({ ...transfer, from: own, to: other })
+      if (amount > 0 && !inside) entries.push({ ...transfer, from: own, to: other })
+    }
     if (entries.length === 0) {
       throw new StrategyError('Neither units nor an amount are known for this event. Add them in the Review tab first.')
     }
@@ -318,31 +317,60 @@ async function openParts(db: LokfiDatabase, event: EffectiveEvent) {
     db.brokerageAccounts.toArray(),
   ])
   const segmented = segmentedSources(snapshotNow([], accounts).cash.map(({ asset }) => asset))
+  const holding = eventHolding(event)
+  const used = entriesByEvent(events, entries).get(event.id) ?? []
+  const remaining = remainingOf(event, used)
+  const usedCash = used.filter(
+    ({ kind, asset }) => kind === 'event' && !(holding && assetKey(asset) === assetKey(holding))
+  )
   return {
-    holding: eventHolding(event),
+    holding,
     cash: eventCash(event, segmented),
-    ...remainingOf(event, entriesByEvent(events, entries).get(event.id) ?? []),
+    postings: openPostings(event, usedCash, remaining.cashLeft ?? 0),
+    ...remaining,
   }
 }
 
+/** What is left of the cash on each day the broker booked it */
+function openPostings(event: EffectiveEvent, used: DbStrategyEntry[], cashLeft: number) {
+  const left = new Map<string, number>()
+  for (const { at, amount } of event.cashMoves ?? []) left.set(at, tidy((left.get(at) ?? 0) + amount))
+  const days = [...left.keys()].sort()
+  const lastDay = days.at(-1) ?? event.occurredAt
+  for (const { at, date, quantity } of used) {
+    const day = at ?? date
+    // Assigned before the broker booked it like this, so its days cannot be matched any more
+    if (!left.has(day)) return [{ at: lastDay, amount: cashLeft }]
+    left.set(day, tidy((left.get(day) as number) - quantity))
+  }
+  const postings = days.map((at) => ({ at, amount: left.get(at) as number }))
+  const total = postings.reduce((sum, { amount }) => sum + amount, 0)
+  return Math.abs(total - cashLeft) <= AMOUNT_TOLERANCE ? postings : [{ at: lastDay, amount: cashLeft }]
+}
+
 async function undecidedParts(db: LokfiDatabase, event: EffectiveEvent): Promise<NewEntry[]> {
-  const { holding, cash, unitsLeft = 0, cashLeft = 0 } = await openParts(db, event)
+  const { holding, cash, postings, unitsLeft = 0, cashLeft = 0 } = await openParts(db, event)
   const base = {
     kind: 'event' as const,
     ...datesOf(event.occurredAt),
     currency: event.currency,
     event: eventRef(event),
   }
-  const cashPart: NewEntry = {
-    ...base,
-    asset: cash,
-    measure: cash.kind === 'cash' ? 'amount' : 'units',
-    quantity: cashLeft,
-  }
+  const cashParts = (cashLeft === 0 ? [{ at: event.occurredAt, amount: 0 }] : postings).map(
+    ({ at, amount }): NewEntry => ({
+      kind: 'event',
+      ...datesOf(at),
+      asset: cash,
+      measure: cash.kind === 'cash' ? 'amount' : 'units',
+      currency: event.currency,
+      quantity: amount,
+      event: base.event,
+    })
+  )
   // Without known figures, the entry only remembers the decision
-  if (!holding || unitsLeft === 0) return [cashPart]
+  if (!holding || unitsLeft === 0) return cashParts
   const unitPart: NewEntry = { ...base, asset: holding, measure: 'units', quantity: unitsLeft }
-  return cashLeft === 0 ? [unitPart] : [unitPart, cashPart]
+  return cashLeft === 0 ? [unitPart] : [unitPart, ...cashParts]
 }
 
 const datesOf = (at: string) => ({ date: newYorkDate(at), ...(at.length > 10 ? { at } : {}) })
