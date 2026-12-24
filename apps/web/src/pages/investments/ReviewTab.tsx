@@ -260,6 +260,7 @@ function EventCard({ event }: { event: EffectiveEvent }) {
   const [error, setError] = useState<string>()
   const [busy, setBusy] = useState(false)
   const kinds = new Set(event.review?.map(({ kind }) => kind))
+  const rawType = event.records.map(({ record }) => 'rawType' in record && record.rawType).find(Boolean)
   const repeats = event.records.reduce(
     (count, { record }) => count + (('repeatIds' in record && record.repeatIds?.length) || 0),
     0
@@ -295,7 +296,8 @@ function EventCard({ event }: { event: EffectiveEvent }) {
     >
       <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
         <span className="font-medium text-gray-900 dark:text-white">
-          {TYPE_LABELS[event.type]} {event.identifier ?? event.symbol ?? ''}
+          {TYPE_LABELS[event.type]}
+          {event.type === 'UNKNOWN' && rawType ? `: ${rawType}` : ''} {event.identifier ?? event.symbol ?? ''}
         </span>
         <span className="tabular-nums">
           {event.quantity !== undefined && <span className={`mr-4 ${muted}`}>{number(event.quantity)} units</span>}

@@ -349,7 +349,7 @@ function ledgerEvents(fills: BrokerageTransaction[], details: BrokerageFundDetai
   const drafts: Draft[] = []
   const lastEntry = details.reduce((last, d) => (d.businessDate > last ? d.businessDate : last), '').slice(0, 10)
   const firstEntry = details.reduce((first, d) => (d.businessDate < first ? d.businessDate : first), '9').slice(0, 10)
-  const possibleFill = new Map<Posting, FillFacts>()
+  const possibleFill = new Set<Posting>()
   const tradedSymbols = new Set(fills.map((fill) => fill.symbol))
   /** The broker may write a symbol differently in its ledger, so an equal amount is worth a question. */
   const mayBeRenamed = (fact: FillFacts, posting: Posting) =>
@@ -414,7 +414,7 @@ function ledgerEvents(fills: BrokerageTransaction[], details: BrokerageFundDetai
         .sort((a, b) => amountGap(fact, a.detail.amount) - amountGap(fact, b.detail.amount) || byId(a, b))[0]
       if (rival) {
         // Both would count the same cash, so only the ledger entry does until this is settled.
-        possibleFill.set(rival, fact)
+        possibleFill.add(rival)
         flag(draft, { kind: 'possible_same_trade', record: cashRef(rival.detail) })
         continue
       }
@@ -471,12 +471,9 @@ function ledgerEvents(fills: BrokerageTransaction[], details: BrokerageFundDetai
       const draft = draftOf(detail, detail.id)
       drafts.push(draft)
       if (draft.event.type === 'UNKNOWN') flag(draft, { kind: 'unclassified' })
-      if (isTrade) {
-        const posting = open.find((p) => !p.isRepeat)
-        const fact = posting && possibleFill.get(posting)
-        if (fact) flag(draft, { kind: 'possible_same_trade', record: fillRef(fact.fill) })
-        else if (!decisions.settled.has(detail.id)) flag(draft, { kind: 'no_fill' })
-      }
+      // A possible match is one question, asked on the fill.
+      const isAsked = decisions.settled.has(detail.id) || open.some((p) => possibleFill.has(p))
+      if (isTrade && !isAsked) flag(draft, { kind: 'no_fill' })
     }
 
     // Repeats that a second equal fill has already explained are not in question.

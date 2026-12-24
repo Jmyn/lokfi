@@ -35,6 +35,14 @@ const responses: Record<string, unknown> = {
       },
     ],
   },
+  fund_details: {
+    items: [
+      { id: 1, account: '12345678', type: 'Trade', desc: 'Buy-SECRET', amount: -7198.59, businessDate: '2026-01-05' },
+      { id: 2, account: '12345678', type: 'GST', desc: 'SECRET', amount: -1.23, businessDate: '2026-01-05' },
+      { id: 3, account: '12345678', type: 'GST', desc: 'SECRET', amount: -1.23, businessDate: '2026-01-05' },
+      { id: 4, account: '12345678', type: 'Ref 12345678', desc: 'x', amount: 1, businessDate: '2026-01-05' },
+    ],
+  },
 }
 
 describe('printShape', () => {
@@ -58,6 +66,10 @@ describe('printShape', () => {
     expect(output).toContain('OPT positions: marketValue = positionQty x latestPrice x multiplier: yes')
     expect(output).toContain('CNH cash is zero: cannot tell')
     expect(output).toContain('OPT positions: marketValue is negative for shorts: yes')
+    expect(output).toContain('fund details: entry types: ?, GST, Trade')
+    expect(output).toContain('fund details: every entry names an account: yes')
+    expect(output).toContain('fund details: identical entries exist: yes')
+    expect(output).toContain('fund details: fees name the symbol of a trade: yes')
     expect(output).not.toMatch(/\d{5}|SECRET|Secret|7198|6952|246|1\.23|0\.1279/)
   })
 })

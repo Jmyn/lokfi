@@ -195,7 +195,7 @@ describe('corrections', () => {
   it('join a fill and a cash entry, and take them apart again', async () => {
     const other = fill('2', { symbol: 'BBB' })
     await sync([...FILLS, other], [...ENTRIES, entry('b', 'Trade', -900, { symbol: 'BBB' })])
-    const question = await event('cash:tiger_fund_b')
+    const question = await event('trade:tiger_2')
     expect(question.review?.[0].kind).toBe('possible_same_trade')
     await saveCorrection(db, question, { changes: {}, decision: 'same_trade' })
     const joined = await event('trade:tiger_2')
@@ -203,7 +203,8 @@ describe('corrections', () => {
     expect(await event('cash:tiger_fund_b')).toBeUndefined()
 
     await removeCorrection(db, joined.override!)
-    expect((await event('cash:tiger_fund_b')).review?.[0].kind).toBe('possible_same_trade')
+    expect(await event('trade:tiger_2')).toMatchObject({ review: [{ kind: 'possible_same_trade' }] })
+    expect(await event('cash:tiger_fund_b')).toMatchObject({ netAmount: -900 })
   })
 })
 

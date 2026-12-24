@@ -173,7 +173,10 @@ describe('a fill and a cash entry with different amounts', () => {
   it('counts the cash once and asks', () => {
     const { events } = run([...records[0]], [...records[1]])
     expect(cashOf(events)).toBe(-950)
-    expect(questions(events)).toEqual(['possible_same_trade', 'possible_same_trade'])
+    expect(events.map((e) => [e.id, questions([e])])).toEqual([
+      ['trade:tiger_1', ['possible_same_trade']],
+      ['cash:tiger_fund_1', []],
+    ])
   })
 
   it('becomes one event, or two, as the user decides', () => {
