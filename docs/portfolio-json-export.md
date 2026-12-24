@@ -87,5 +87,5 @@ The files contain real holdings and amounts. Whoever receives them can read thes
 ## Known limits
 
 - Lokfi makes no returns or P&L history for this file yet, only daily closes. Closes with `legacy: true` were calculated by older rules and cannot be compared with the others.
-- Changing old months needs a complete history file. There is no download of a single month.
+- Changing old months needs a complete history file. There is no download of a single month. An option that is closed or expires can change the notes of its older trades, and with them those months.
 - Amounts of futures trades are unknown, because Tiger's record leaves out the contract size.

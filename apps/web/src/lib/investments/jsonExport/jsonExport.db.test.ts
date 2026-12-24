@@ -266,6 +266,29 @@ describe('text and JSON exports of the same moment', () => {
     expect(trade.records).toHaveLength(3)
   })
 
+  it('describes a closed option as the text does, although its expiry is still ahead', async () => {
+    const identifier = 'SGOV  270319C00105000'
+    const [example] = await db.brokerageTransactions.where('id').equals('private-fill-2').toArray()
+    const option = { ...example, symbol: 'SGOV', identifier }
+    await db.brokerageTransactions.bulkAdd([
+      { ...option, id: 'private-fill-7', action: 'SELL', executedAt: '2026-12-14T16:00:00.000Z' },
+      { ...option, id: 'private-fill-8', action: 'BUY', executedAt: '2026-12-16T16:00:00.000Z' },
+    ])
+
+    const { file, text } = await current()
+    const lines = parseText(text).transactions.filter((cells) => cells[3] === identifier)
+    for (const months of [file, await history()]) {
+      const records = eventsIn(months)
+        .flatMap((event) => event.records)
+        .filter(({ symbol }) => symbol === identifier)
+      expect(records.map(({ type }) => type)).toEqual(['OPTION_CLOSE', 'OPTION_OPEN'])
+      expect(records.map(({ date, type, note }) => [date, type, note])).toEqual(
+        lines.map((cells) => [cells[0], cells[2], cells[11]])
+      )
+      for (const { note } of records) expect(note).not.toContain('expired')
+    }
+  })
+
   it('does not take a file of another moment for a pair', async () => {
     const { text } = await current()
     const { file } = await current(new Date('2026-12-24T01:06:00.000Z'))
@@ -341,6 +364,25 @@ describe('current export', () => {
     const question = file.unresolved.find(({ kind }) => kind === 'unclassified')!
     expect(eventsIn(file).find(({ id }) => id === question.eventId)).toMatchObject({ date: '2026-12-15' })
     expect(question.month).toBe('2026-12')
+    expect(new Set(file.unresolved.map(({ id }) => id)).size).toBe(file.unresolved.length)
+  })
+
+  it('lists a trade with several cash entries as one question', async () => {
+    const [fill] = await db.brokerageTransactions.where('id').equals('private-fill-1').toArray()
+    const [entry] = await db.brokerageFundDetails.where('id').equals('private-entry-T1').toArray()
+    const executedAt = '2026-12-17T15:30:00.000Z'
+    await db.brokerageTransactions.add({ ...fill, id: 'private-fill-9', symbol: 'QQQ', executedAt })
+    const part = { ...entry, symbol: 'QQQ', businessDate: '2026-12-17', quantity: undefined, price: undefined }
+    await db.brokerageFundDetails.bulkAdd([
+      { ...part, id: 'private-entry-Q1', amount: -2500 },
+      { ...part, id: 'private-entry-Q2', amount: -1500 },
+    ])
+
+    const { file } = await current()
+    const questions = file.unresolved.filter(({ kind }) => kind === 'possible_same_trade')
+    expect(questions).toHaveLength(1)
+    const trade = eventsIn(file).find(({ id }) => id === questions[0].eventId)!
+    expect(trade).toMatchObject({ symbol: 'QQQ', quantity: 20, review: ['possible_same_trade'] })
     expect(new Set(file.unresolved.map(({ id }) => id)).size).toBe(file.unresolved.length)
   })
 

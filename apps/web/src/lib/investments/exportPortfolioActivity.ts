@@ -464,10 +464,18 @@ function knownInstruments(data: ActivityExportData): Set<string> {
   return known
 }
 
-/** The lines of TRANSACTIONS from `start` up to the export date, newest first. */
-export function buildTransactionRows(data: ActivityExportData, exportDate: string, start: string): TransactionRow[] {
+/**
+ * The lines of TRANSACTIONS from `start` to `end`, newest first. `exportDate`
+ * decides which options have expired, whatever period is asked for.
+ */
+export function buildTransactionRows(
+  data: ActivityExportData,
+  exportDate: string,
+  start: string,
+  end = exportDate
+): TransactionRow[] {
   const rows: TransactionRow[] = []
-  const inWindow = (date: string) => date >= start && date <= exportDate
+  const inWindow = (date: string) => date >= start && date <= end
   const lifecycleEvents: LifecycleEvent[] = []
   for (const detail of data.fundDetails) {
     const kind = fundDetailType(detail)

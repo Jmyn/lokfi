@@ -55,6 +55,9 @@ const accountOfPosition = ({ source, secType }: BrokeragePosition) =>
 const accountOfCash = ({ source, segType }: BrokerageAccount) =>
   `${source}:${segType ?? (source === 'cdc' ? 'SPOT' : 'overall')}`
 
+/** The open questions of an event, each kind once: a trade has one review for every cash entry it may belong to. */
+const questionKinds = ({ review = [] }: EffectiveEvent) => [...new Set(review.map(({ kind }) => kind))]
+
 // ── History by month ────────────────────────────────────────────────────────
 
 function buildEvent(event: EffectiveEvent, rowOf: Map<string, TransactionRow>, safeSymbol: SafeSymbol, codeOf: CodeOf) {
@@ -89,7 +92,7 @@ function buildEvent(event: EffectiveEvent, rowOf: Map<string, TransactionRow>, s
     ...(event.fxRate !== undefined && { conversionRate: roundRate(event.fxRate) }),
     ...(event.inKindValue !== undefined && { inKindValue: known(event.inKindValue) }),
     correctedByUser: event.override !== undefined,
-    review: (event.review ?? []).map(({ kind }) => kind as string),
+    review: questionKinds(event) as string[],
     records: event.records
       .map((entry) => buildRecord(entry, rowOf, safeSymbol, codeOf))
       .sort((a, b) => (a.id < b.id ? -1 : 1)),
@@ -196,7 +199,7 @@ function nextMonth(month: string): string {
 function buildMonths(data: JsonExportData, exportedAt: Date, codeOf: CodeOf) {
   const { exportDate, transactionsWindowStart } = getExportWindows(exportedAt)
   // Rows of all dates, because older months are exported too
-  const rowOf = new Map(buildTransactionRows(data, '9999', '').map((row) => [row.recordId, row]))
+  const rowOf = new Map(buildTransactionRows(data, exportDate, '', '9999').map((row) => [row.recordId, row]))
   const safeSymbol = createSafeSymbol(data)
   const events = data.events
     .map((event) => buildEvent(event, rowOf, safeSymbol, codeOf))
@@ -712,7 +715,7 @@ function buildCurrent(data: JsonExportData, exportedAt: Date, codeOf: CodeOf) {
       else older++
     }
     for (const event of data.events) {
-      for (const { kind } of event.review ?? []) addEvent(kind, event, REVIEW_MESSAGES[kind])
+      for (const kind of questionKinds(event)) addEvent(kind, event, REVIEW_MESSAGES[kind])
     }
     for (const { event } of findOpenEvents(data.events, data.strategyEntries, allocation)) {
       addEvent('strategy_not_assigned', event, 'The user has not said which strategy this event was for.')
