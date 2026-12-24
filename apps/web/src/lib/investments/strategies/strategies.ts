@@ -164,16 +164,15 @@ export async function recordMove(db: LokfiDatabase, input: MoveInput): Promise<v
     const rows = snapshots.flatMap(({ holdings }) =>
       holdings.filter((holding) => assetKey(holding.asset) === assetKey(asset))
     )
+    const known = entries.filter((entry) => entry.date <= date)
+    const source =
+      from &&
+      replayEntries(known).balances.find(
+        (b) => b.measure === measure && assetKey(b.asset) === assetKey(asset) && placeKey(b.place) === placeKey(from)
+      )
     let sign = 1
     if (measure === 'units') {
-      const known = entries.filter((entry) => entry.date <= date)
-      const held = from
-        ? replayEntries(known).balances.find(
-            (b) =>
-              b.measure === 'units' && assetKey(b.asset) === assetKey(asset) && placeKey(b.place) === placeKey(from)
-          )?.quantity
-        : rows.find((row) => row.quantity !== 0)?.quantity
-      sign = Math.sign(held ?? 1) || 1
+      sign = Math.sign((from ? source?.quantity : rows.find((row) => row.quantity !== 0)?.quantity) ?? 1) || 1
     } else if (asset.kind === 'holding' && !rows.some(({ value }) => (value ?? 0) > 0) && !from) {
       throw new StrategyError('A fixed amount needs a holding with a known value above zero. Assign units instead.')
     }
@@ -188,7 +187,7 @@ export async function recordMove(db: LokfiDatabase, input: MoveInput): Promise<v
           date,
           asset,
           measure,
-          currency: asset.kind === 'cash' ? asset.currency : rows[0]?.currency,
+          currency: asset.kind === 'cash' ? asset.currency : (source?.currency ?? rows[0]?.currency),
           quantity,
           from,
           to,
@@ -530,6 +529,11 @@ async function checkHeld(
       if (shortages.every(({ unknown }) => unknown)) {
         throw new StrategyError(
           `Your broker gave no ${asset.kind === 'cash' ? 'balance' : 'price'} for ${what} on ${date}.`
+        )
+      }
+      if (asset.kind === 'holding' && shortages.some((s) => s.units <= UNIT_TOLERANCE)) {
+        throw new StrategyError(
+          `${what} was not worth enough on ${date} for this and the fixed amounts already set aside from it.`
         )
       }
       const most = Math.max(...shortages.map(({ now }) => now.held))

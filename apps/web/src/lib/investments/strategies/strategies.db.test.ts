@@ -197,7 +197,8 @@ describe('assigning', () => {
       [b, 2500, 0],
       [null, 3500, 5000],
     ])
-    await expect(units(40, a)).rejects.toThrow(/more BILL than you held/)
+    await expect(units(40, a)).rejects.toThrow(/not worth enough/)
+    await expect(units(61, a)).rejects.toThrow(/more BILL than you held/)
     await units(35, a)
 
     // The price falls, so the fixed amount no longer fits
