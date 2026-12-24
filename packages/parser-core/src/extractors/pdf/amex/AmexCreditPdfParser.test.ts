@@ -70,6 +70,11 @@ describe('AmexCreditPdfParser', () => {
     })
   })
 
+  it('rejects a statement cut off after the first subtotal before other account transactions', () => {
+    const truncated = statement.split('OTHER ACCOUNT TRANSACTIONS')[0]!
+    expect(() => parser.parse(truncated)).toThrow(/do not match the statement summary/)
+  })
+
   it('keeps payments when the new transactions subtotal is zero', () => {
     const text = `${header}
 25.00 - 25.00 + 0.00 = 0.00 0.00
