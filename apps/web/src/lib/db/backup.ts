@@ -1,4 +1,5 @@
 import type Dexie from 'dexie'
+import { convertDailyTotals } from '../investments/legacyTotals'
 import { createDefaultPortfolioBuckets } from '../investments/portfolioBuckets'
 import type { LokfiDatabase } from './db'
 
@@ -136,6 +137,8 @@ export async function importBackupPayload(db: LokfiDatabase, data: LokfiBackup):
       await db.table(name).clear()
       if (rows.length) await db.table(name).bulkAdd(rows)
     }
+    // Backups from before observations existed hold only daily totals
+    await convertDailyTotals(db)
     await db.settings.put({ key: restoreRevisionKey, value: crypto.randomUUID() })
   })
 }

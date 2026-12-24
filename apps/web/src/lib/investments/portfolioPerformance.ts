@@ -1,4 +1,5 @@
-import type { DbPortfolioSnapshot } from '../db/db'
+import type { DbPortfolioObservation } from '../db/portfolioHistory'
+import { addDays, marketSession, tradingDaysBetween } from './tradingCalendar'
 
 export type RangeKey = '1M' | '3M' | '6M' | '1Y' | 'YTD' | 'All'
 
@@ -7,20 +8,68 @@ export interface SnapshotPoint {
   value: number
 }
 
-/**
- * A daily total. Rows without `valuationVersion` predate the valuation rules in
- * portfolioValuation.ts: they could count cash twice and use cost for a missing
- * price, so they are not comparable with later rows.
- */
-export interface ValuedSnapshot extends DbPortfolioSnapshot {
-  valuationVersion?: 2
-  coverage?: 'complete' | 'incomplete'
+/** The value recorded for one day */
+export interface DailyClose {
+  /** New York trading date; for a legacy total the UTC date it was saved on */
+  date: string
+  observation: DbPortfolioObservation
 }
 
-/** Keep complete totals calculated the same way, preferring the current rules. */
-export function comparableSnapshots(snapshots: ValuedSnapshot[]): ValuedSnapshot[] {
-  const current = snapshots.filter((s) => s.valuationVersion === 2)
-  return (current.length > 0 ? current : snapshots).filter((s) => s.coverage !== 'incomplete')
+/**
+ * Pick one value per day, oldest first:
+ *
+ * 1. the first complete observation after the market closed, so that a day's
+ *    close stays the same however often Lokfi syncs afterwards
+ * 2. otherwise the last complete one from while the market was open
+ * 3. otherwise the daily total saved by an older version
+ *
+ * A day with only partial observations has no close.
+ */
+export function dailyCloses(observations: DbPortfolioObservation[]): DailyClose[] {
+  const byDate = new Map<string, DbPortfolioObservation>()
+  const rank = ({ status, provisional }: DbPortfolioObservation) => (status === 'legacy' ? 0 : provisional ? 1 : 2)
+  for (const observation of observations) {
+    if (observation.status === 'partial' || observation.legacyIncomplete) continue
+    const chosen = byDate.get(observation.valuationDate)
+    if (chosen) {
+      const difference = rank(observation) - rank(chosen)
+      const later = (observation.capturedAt ?? '') > (chosen.capturedAt ?? '')
+      if (difference < 0 || (difference === 0 && later !== (rank(observation) === 1))) continue
+    }
+    byDate.set(observation.valuationDate, observation)
+  }
+  return [...byDate].map(([date, observation]) => ({ date, observation })).sort((a, b) => a.date.localeCompare(b.date))
+}
+
+/**
+ * The value of a close as it was recorded, never recalculated with today's
+ * rates. Null when it was not recorded in this currency.
+ */
+export function closeIn({ observation }: DailyClose, currency: string): number | null {
+  return observation.nav[currency] ?? null
+}
+
+/** Only complete observations can be compared; legacy totals followed other rules. */
+export function comparableCloses(closes: DailyClose[]): DailyClose[] {
+  return closes.filter(({ observation }) => observation.status === 'complete')
+}
+
+export interface HistoryGap {
+  date: string
+  /** Nothing was synced for that day, or only part of the portfolio was */
+  reason: 'not_synced' | 'incomplete'
+}
+
+/** Trading days without a close, from the first observation up to the last finished trading day. */
+export function historyGaps(observations: DbPortfolioObservation[], now: Date): HistoryGap[] {
+  const recorded = observations.filter(({ status }) => status !== 'legacy')
+  if (recorded.length === 0) return []
+  const attempted = new Set(recorded.map(({ valuationDate }) => valuationDate))
+  const closed = new Set(comparableCloses(dailyCloses(recorded)).map(({ date }) => date))
+  const first = [...attempted].reduce((a, b) => (a < b ? a : b))
+  return tradingDaysBetween(addDays(first, -1), marketSession(now).date)
+    .filter((date) => !closed.has(date))
+    .map((date) => ({ date, reason: attempted.has(date) ? 'incomplete' : 'not_synced' }))
 }
 
 export function filterSnapshotsByRange(snapshots: SnapshotPoint[], range: RangeKey, now: Date): SnapshotPoint[] {

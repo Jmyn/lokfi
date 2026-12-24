@@ -49,6 +49,7 @@ export function adaptPosition(raw: TigerPosition): BrokeragePosition {
       : raw.position / 10 ** (raw.positionScale ?? 0),
     avgCost: raw.averageCost,
     marketValue: raw.marketValue,
+    latestPrice: optionalNumber(raw.latestPrice),
     unrealizedPnl: raw.unrealizedPnl,
     unrealizedPnlPercent: raw.unrealizedPnlPercent,
     // Option/derivative fields (only present for OPT, FUT, etc.)
@@ -138,6 +139,8 @@ export function adaptAsset(raw: TigerAsset): BrokerageAccount {
   }
 }
 
+const optionalNumber = (value: unknown) => (Number.isFinite(value) ? (value as number) : undefined)
+
 const SEGMENT_TYPES: Record<string, string> = { S: 'SEC', C: 'FUT', F: 'FUND' }
 
 function segmentType(category: string): string {
@@ -156,16 +159,35 @@ export function adaptPrimeAsset(raw: TigerPrimeAsset): BrokerageAccount[] {
   return (raw.segments ?? []).flatMap((segment) => {
     const base = segment.currency || 'USD'
     const balances = segment.currencyAssets?.length
-      ? segment.currencyAssets.map(({ currency, cashBalance }) => ({ currency, cashBalance }))
-      : [{ currency: base, cashBalance: segment.cashBalance }]
+      ? segment.currencyAssets.map(({ currency, cashBalance, cashAvailableForTrade }) => ({
+          currency,
+          cashBalance,
+          availableCash: optionalNumber(cashAvailableForTrade),
+        }))
+      : [
+          {
+            currency: base,
+            cashBalance: segment.cashBalance,
+            availableCash: optionalNumber(segment.cashAvailableForTrade),
+          },
+        ]
     // Tiger lists the currencies held, so an unlisted base currency holds nothing
-    if (!balances.some(({ currency }) => currency === base)) balances.push({ currency: base, cashBalance: 0 })
-    return balances.map(({ currency, cashBalance }) => ({
+    if (!balances.some(({ currency }) => currency === base))
+      balances.push({ currency: base, cashBalance: 0, availableCash: undefined })
+    return balances.map(({ currency, cashBalance, availableCash }) => ({
       id: `${SOURCE}_${currency}_${segment.category}`,
       source: SOURCE,
       currency,
       cashBalance: cashBalance ?? undefined,
       netLiquidation: currency === base ? (segment.netLiquidation ?? undefined) : undefined,
+      availableCash,
+      ...(currency === base && {
+        withdrawableCash: optionalNumber(segment.cashAvailableForWithdrawal),
+        cashInTransit: optionalNumber(segment.uncollected),
+        lockedCash: optionalNumber(segment.lockedFunds),
+        initialMargin: optionalNumber(segment.initMargin),
+        maintenanceMargin: optionalNumber(segment.maintainMargin),
+      }),
       segType: segmentType(segment.category),
       updatedAt,
     }))
@@ -180,6 +202,9 @@ export function adaptAssetSegment(segment: TigerAssetSegment, currency: string):
     currency,
     cashBalance: segment.cashValue ?? undefined,
     netLiquidation: segment.netLiquidation,
+    availableCash: optionalNumber(segment.availableFunds),
+    initialMargin: optionalNumber(segment.initMarginReq),
+    maintenanceMargin: optionalNumber(segment.maintMarginReq),
     segType: segmentType(segment.category),
     updatedAt: new Date().toISOString(),
   }

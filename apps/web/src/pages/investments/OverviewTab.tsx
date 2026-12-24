@@ -4,7 +4,9 @@ import { useState } from 'react'
 import { Area, AreaChart, Cell, Legend, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis } from 'recharts'
 import { AXIS_TICK, TOOLTIP_STYLE } from '../../lib/charts/chartTheme'
 import { db } from '../../lib/db/db'
+import type { DbPortfolioObservation } from '../../lib/db/portfolioHistory'
 import { convertAmount, tryConvertAmount } from '../../lib/fx/convert'
+import { describeObservationIssue } from '../../lib/investments/observations'
 import {
   type DbPortfolioBucket,
   type DbPortfolioBucketAssignment,
@@ -14,12 +16,15 @@ import {
   isStockLikePosition,
 } from '../../lib/investments/portfolioBuckets'
 import {
+  type DailyClose,
   type RangeKey,
   type SnapshotPoint,
-  type ValuedSnapshot,
-  comparableSnapshots,
+  closeIn,
+  comparableCloses,
   computeReturn,
+  dailyCloses,
   filterSnapshotsByRange,
+  historyGaps,
 } from '../../lib/investments/portfolioPerformance'
 import {
   type CurrencySubtotal,
@@ -27,7 +32,6 @@ import {
   valuePortfolio,
   valuePosition,
 } from '../../lib/investments/portfolioValuation'
-import { usePortfolioSnapshot } from '../../lib/investments/usePortfolioSnapshot'
 import type { CurrencyOption } from './currencyPreference'
 
 export interface OverviewTabProps {
@@ -276,32 +280,51 @@ function PortfolioBucketBreakdown({
 const PERFORMANCE_RANGES: RangeKey[] = ['1M', '3M', '6M', '1Y', 'YTD', 'All']
 
 function PerformanceCard({
-  snapshots,
+  observations,
   preferredCurrency,
   fxRates,
 }: {
-  snapshots: ValuedSnapshot[]
+  observations: DbPortfolioObservation[]
   preferredCurrency: CurrencyOption
   fxRates: Record<string, number> | null
 }) {
   const [range, setRange] = useState<RangeKey>('1Y')
+  const now = new Date()
 
-  const currency = preferredCurrency === 'Original' ? (snapshots.at(-1)?.currency ?? 'USD') : preferredCurrency
-  const toPoints = (rows: ValuedSnapshot[]): SnapshotPoint[] =>
+  const currency = preferredCurrency === 'Original' ? 'USD' : preferredCurrency
+  const toPoints = (closes: DailyClose[], amountOf: (close: DailyClose) => number | null): SnapshotPoint[] =>
     filterSnapshotsByRange(
-      rows.flatMap((s) => {
-        const value = tryConvertAmount(s.totalValue, s.currency, currency, fxRates)
-        return value === null ? [] : [{ date: s.date, value }]
+      closes.flatMap((close) => {
+        const value = amountOf(close)
+        return value === null ? [] : [{ date: close.date, value }]
       }),
       range,
-      new Date()
+      now
     )
 
-  const filtered = toPoints(snapshots.filter((s) => s.coverage !== 'incomplete'))
-  const ret = computeReturn(toPoints(comparableSnapshots(snapshots)))
-  // Older totals stay on the chart, but a return across the change would be meaningless
-  const firstCurrent = snapshots.find((s) => s.valuationVersion === 2)?.date
-  const hasOlderTotals = firstCurrent !== undefined && filtered.some((point) => point.date < firstCurrent)
+  const closes = dailyCloses(observations)
+  // An older total exists in one currency only, so another one has to use today's rate
+  const legacyValue = ({ observation }: DailyClose) => {
+    const [[savedIn, total]] = Object.entries(observation.nav)
+    return tryConvertAmount(total, savedIn, currency, fxRates)
+  }
+  const filtered = toPoints(closes, (close) =>
+    close.observation.status === 'legacy' ? legacyValue(close) : closeIn(close, currency)
+  )
+  const ret = computeReturn(toPoints(comparableCloses(closes), (close) => closeIn(close, currency)))
+  const legacyShown = closes.filter(
+    ({ date, observation }) => observation.status === 'legacy' && filtered.some((point) => point.date === date)
+  )
+  const legacyConverted = legacyShown.some(({ observation }) => observation.nav[currency] === undefined)
+
+  const gapDates = filterSnapshotsByRange(
+    historyGaps(observations, now).map(({ date }) => ({ date, value: 0 })),
+    range,
+    now
+  )
+  const latest = observations
+    .filter(({ status }) => status !== 'legacy')
+    .reduce<DbPortfolioObservation | null>((a, b) => (a && (a.capturedAt ?? '') > (b.capturedAt ?? '') ? a : b), null)
 
   const fmt = (v: number) => v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
   const currencyLabel = `${currency} `
@@ -376,18 +399,43 @@ function PerformanceCard({
               stroke="var(--accent)"
               strokeWidth={2}
               fill="url(#perfGradient)"
-              dot={false}
+              dot={gapDates.length > 0 ? { r: 2 } : false}
               activeDot={{ r: 4 }}
             />
           </AreaChart>
         </ResponsiveContainer>
       )}
-      {hasOlderTotals && (
-        <p className="mt-2 text-xs text-gray-400">
-          Totals before {firstCurrent} could count some cash twice. They stay on the chart but are left out of the
-          return.
-        </p>
-      )}
+      <div className="mt-2 space-y-1 text-xs text-gray-400">
+        {latest && (
+          <p>
+            Latest snapshot: {new Date(latest.capturedAt ?? '').toLocaleString()}, for the {latest.valuationDate} New
+            York trading day{latest.provisional ? ' (market still open)' : ''}.
+          </p>
+        )}
+        {latest?.status === 'partial' && (
+          <p className="flex items-start gap-1 text-amber-500">
+            <AlertCircle size={12} className="mt-0.5 shrink-0" />
+            <span>
+              It is incomplete and not on the chart: {(latest.issues ?? []).map(describeObservationIssue).join('; ')}.
+            </span>
+          </p>
+        )}
+        {gapDates.length > 0 && (
+          <p>
+            {gapDates.length === 1
+              ? `No complete snapshot for 1 trading day (${gapDates[0].date}).`
+              : `No complete snapshot for ${gapDates.length} trading days, most recently ${gapDates[gapDates.length - 1].date}.`}{' '}
+            The line runs straight across missing days.
+          </p>
+        )}
+        {legacyShown.length > 0 && (
+          <p>
+            Points up to {legacyShown[legacyShown.length - 1].date} are daily totals from an older version. They stay on
+            the chart but are left out of the return.
+            {legacyConverted && ` Some were not saved in ${currency}, so they are shown at today's exchange rate.`}
+          </p>
+        )}
+      </div>
     </div>
   )
 }
@@ -421,7 +469,7 @@ export function OverviewTab({
   const fundDetails = useLiveQuery(() => db.brokerageFundDetails.toArray(), [])
   const buckets = useLiveQuery(() => db.portfolioBuckets.orderBy('sortOrder').toArray(), [])
   const assignments = useLiveQuery(() => db.portfolioBucketAssignments.toArray(), [])
-  const snapshots = useLiveQuery(() => db.portfolioSnapshots.orderBy('date').toArray(), [])
+  const observations = useLiveQuery(() => db.portfolioObservations.toArray(), [])
 
   const isLoading =
     positions === undefined ||
@@ -429,9 +477,7 @@ export function OverviewTab({
     fundDetails === undefined ||
     buckets === undefined ||
     assignments === undefined ||
-    snapshots === undefined
-
-  usePortfolioSnapshot(preferredCurrency, fxRates)
+    observations === undefined
 
   // ── Derived values ─────────────────────────────────────────────────────────
 
@@ -516,7 +562,7 @@ export function OverviewTab({
       {/* Performance card */}
       {!isLoading && (
         <div className="md:col-span-2 lg:col-span-3">
-          <PerformanceCard snapshots={snapshots!} preferredCurrency={preferredCurrency} fxRates={fxRates} />
+          <PerformanceCard observations={observations!} preferredCurrency={preferredCurrency} fxRates={fxRates} />
         </div>
       )}
     </div>

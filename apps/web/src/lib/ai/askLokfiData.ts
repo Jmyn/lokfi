@@ -1,3 +1,4 @@
+import { getPreferredCurrency } from '../../pages/investments/currencyPreference'
 import { type Filters, defaultFilters } from '../../pages/transactions/filterTypes'
 import {
   type BankSpendingExclusion,
@@ -7,7 +8,7 @@ import {
 import { type UnifiedTransactionRow, fetchUnifiedRows } from '../brokerage/unifiedTransactions'
 import { type DbRule, db } from '../db/db'
 import { defaultCategories } from '../db/seedCategories'
-import { comparableSnapshots, computeReturn } from '../investments/portfolioPerformance'
+import { closeIn, comparableCloses, computeReturn, dailyCloses } from '../investments/portfolioPerformance'
 import { extractMerchant } from '../merchantDescription'
 import {
   type AskAction,
@@ -585,18 +586,22 @@ export async function analyseOverseas(filters: Filters) {
 }
 
 export async function analysePortfolio(filters: Pick<Filters, 'dateFrom' | 'dateTo'>) {
-  const snapshots = (await db.portfolioSnapshots.orderBy('date').toArray()).filter(
-    ({ date }) => (!filters.dateFrom || date >= filters.dateFrom) && (!filters.dateTo || date <= filters.dateTo)
+  const preferred = await getPreferredCurrency()
+  const currency = preferred === 'Original' ? 'USD' : preferred
+  const observations = (await db.portfolioObservations.toArray()).filter(
+    ({ valuationDate: date }) =>
+      (!filters.dateFrom || date >= filters.dateFrom) && (!filters.dateTo || date <= filters.dateTo)
   )
-  const currency = snapshots.at(-1)?.currency
-  const points = comparableSnapshots(snapshots)
-    .filter((snapshot) => snapshot.currency === currency && Number.isFinite(snapshot.totalValue))
-    .map(({ date, totalValue }) => ({ date, value: totalValue }))
+  const points = comparableCloses(dailyCloses(observations)).flatMap((close) => {
+    const value = closeIn(close, currency)
+    return value === null ? [] : [{ date: close.date, value }]
+  })
   return {
     currency,
     from: points[0],
     to: points.at(-1),
     change: computeReturn(points),
-    ignored: snapshots.length - points.length,
+    /** Days that only have a partial observation or an older daily total */
+    ignored: new Set(observations.map(({ valuationDate }) => valuationDate)).size - points.length,
   }
 }
