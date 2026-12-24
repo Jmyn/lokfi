@@ -3,6 +3,7 @@ import { ParseError } from '../../../types'
 import { UobCreditPdfParser } from './UobCreditPdfParser'
 
 const parser = new UobCreditPdfParser()
+const end = '---------------- End of Transaction Details ----------------'
 const header = `Statement Summary
 Statement Date   12 JUN 2026
 Credit Card(s) Statement
@@ -33,13 +34,15 @@ Date Date SGD
 PREVIOUS BALANCE   10.00
 15 MAY   15 MAY   CCRD-Credit Card Payment   10.00 CR
 SUB TOTAL   0.00
+${end}
 15 MAY   15 MAY   NOT A TRANSACTION 9.99`
 
 const july = `${header.replace('JUN', 'JUL')}
 PREVIOUS BALANCE   0.00
 09 JUL   05 JUL   SHOP SINGAPORE 1,234.56
 10 JUL   06 JUL   SHOP REFUND 12.34 CR
-SUB TOTAL   1,222.22`
+SUB TOTAL   1,222.22
+${end}`
 
 describe('UobCreditPdfParser', () => {
   it('requires UOB, a credit statement and the transaction table', () => {
@@ -75,7 +78,7 @@ describe('UobCreditPdfParser', () => {
 
   it('uses the previous year for a December purchase posted in January', () => {
     const january = header.replace('JUN', 'JAN')
-    const text = `${january}\nPREVIOUS BALANCE 0.00\n02 JAN 31 DEC CAFE 5.00\nSUB TOTAL 5.00`
+    const text = `${january}\nPREVIOUS BALANCE 0.00\n02 JAN 31 DEC CAFE 5.00\nSUB TOTAL 5.00\n${end}`
     expect(parser.parse(text).transactions[0]?.date).toBe('2025-12-31')
   })
 
@@ -91,13 +94,28 @@ describe('UobCreditPdfParser', () => {
   })
 
   it('reconciles opening and closing credit balances in cents', () => {
-    const text = `${header}\nPREVIOUS BALANCE 0.30 CR\n1 JUN 1 JUN SHOP 0.10\nSUB TOTAL 0.20 CR`
+    const text = `${header}\nPREVIOUS BALANCE 0.30 CR\n1 JUN 1 JUN SHOP 0.10\nSUB TOTAL 0.20 CR\n${end}`
     expect(parser.parse(text).transactions[0]?.transactionValue).toBe(-0.1)
   })
 
   it('rejects a damaged continuation header instead of skipping the page', () => {
     const damaged = june.replace('(CONTINUED)\nPost Trans', '(CONTINUED)\nPostTrans')
     expect(() => parser.parse(damaged)).toThrow(/continuation header/)
+  })
+
+  it('rejects truncation after the first reconciled subtotal even when the missing card owes zero', () => {
+    const truncated = june.split('\nTOTAL BALANCE FOR')[0]!
+    expect(() => parser.parse(truncated)).toThrow(/end of UOB transaction details/i)
+  })
+
+  it('requires every summary card but allows additional zero-balance cards', () => {
+    const summary = `Summary
+Card Type Card Number Name on Card Amount Due Minimum
+UOB VISA 0000-0000-0000-1111 TEST USER 8.00 8.00`
+    const withSummary = june.replace('Credit Card(s) Statement', `Credit Card(s) Statement\n${summary}`)
+    expect(parser.parse(withSummary)).toEqual(parser.parse(june))
+    const missing = withSummary.replace(summary, `${summary}\nVISA 0000-0000-0000-3333 TEST USER 5.00 5.00`)
+    expect(() => parser.parse(missing)).toThrow(/missing UOB card section/i)
   })
 
   it.each([

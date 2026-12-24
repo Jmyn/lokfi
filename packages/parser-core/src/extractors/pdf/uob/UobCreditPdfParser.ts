@@ -4,6 +4,7 @@ import { normalizeOcrText } from '../ocrNormalizer'
 
 const SOURCE = 'uob'
 const TABLE_HEADER = /^Post Trans Description of Transaction Transaction Amount$/im
+const DETAILS_END = /^-* *End of Transaction Details *-*$/i
 const CARD = /^((?:[\dX*]{4}[- ]){3}\d{4})\b/i
 const BALANCE = /^(PREVIOUS BALANCE|SUB TOTAL) (\d+(?:,\d{3})*\.\d{2})(?: (CR))?$/i
 // UOB prints posting date first, then the purchase date, both without a year.
@@ -43,12 +44,22 @@ export class UobCreditPdfParser implements StatementParser {
     if (!statementDate || !statementMonth) throw new ParseError('Could not read the UOB statement date', SOURCE)
     const statementYear = Number(statementDate[2])
 
+    // The summary may omit zero-balance cards. Require the listed cards, not an exact count.
+    const summary = text.slice(0, text.search(TABLE_HEADER))
+    const pendingCards = new Set(
+      Array.from(summary.matchAll(/(?:[\dX*]{4}[- ]){3}\d{4}\b/gi), (match) => match[0].replace(/[- ]/g, ''))
+    )
+    let detailsComplete = false
     let accountNo: string | undefined
     let section: { card: string; due?: number } | undefined
     let inTable = false
     const transactions: Transaction[] = []
     const lines = text.split('\n').filter(Boolean)
     for (const [index, line] of lines.entries()) {
+      if (DETAILS_END.test(line)) {
+        detailsComplete = true
+        break
+      }
       // Each table, including continued pages, repeats its card immediately above the heading.
       if (TABLE_HEADER.test(line)) {
         const currentCard = lines[index - 1]?.match(CARD)?.[1]?.replace(/[- ]/g, '')
@@ -69,6 +80,7 @@ export class UobCreditPdfParser implements StatementParser {
           section.due = cents
         } else {
           if (section.due !== cents) throw new ParseError('UOB transactions do not match the card subtotal', SOURCE)
+          pendingCards.delete(section.card)
           section = undefined
           inTable = false
         }
@@ -97,6 +109,8 @@ export class UobCreditPdfParser implements StatementParser {
     }
 
     if (section) throw new ParseError('Missing UOB card subtotal', SOURCE)
+    if (!detailsComplete) throw new ParseError('Missing end of UOB transaction details', SOURCE)
+    if (pendingCards.size) throw new ParseError('Missing UOB card section listed in the summary', SOURCE)
     if (!accountNo || !transactions.length) throw new ParseError('No transactions found in UOB statement', SOURCE)
     return { source: SOURCE, statementType: 'credit', accountNo, transactions }
   }
