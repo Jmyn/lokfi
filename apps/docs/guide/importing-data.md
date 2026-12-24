@@ -26,7 +26,7 @@ Citibank Singapore credit card statements in SGD are supported as PDFs. See [Sup
 
 ### Auto-Detection
 
-Lokfi automatically detects which bank issued each statement using the file content. The detection runs parser-specific checks in order and picks the first match. You can override the parser assignment before importing.
+Lokfi automatically detects which bank issued each statement using the file content. The detection runs parser-specific checks in order and picks the first match. A CSV file is never read with a PDF parser. You can override the parser assignment before importing.
 
 ### Duplicate Detection
 

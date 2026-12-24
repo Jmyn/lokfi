@@ -4,7 +4,8 @@
  *   1. Fetch every category of a source over the network, holding the results
  *      in memory. The stored data is not touched.
  *   2. Save everything that was fetched in one short database transaction.
- *   3. Run follow-up steps that need the saved records.
+ *   3. Run follow-up steps that need the saved records, and last of all record
+ *      an observation of the whole portfolio.
  *
  * IndexedDB commits a transaction as soon as it sits idle, so a transaction
  * must never wait on the network. A category that could not be fetched keeps
@@ -23,7 +24,9 @@ import type {
 } from '@lokfi/brokerage-core'
 import { getBackupRestoreRevision } from '../db/backup'
 import type { LokfiDatabase } from '../db/db'
+import type { DbBrokerageSyncRun } from '../db/portfolioHistory'
 import { markEventsOutdated, refreshPortfolioEvents } from '../investments/events/portfolioEvents'
+import { captureObservation } from '../investments/observations'
 import { enrichCdcPositions } from './cdc/cdc-basis-enrichment'
 import { CdcProvider } from './cdc/cdc-provider'
 import { CredentialManager } from './credential-manager'
@@ -66,6 +69,8 @@ export interface SourceSyncResult {
  */
 const DEEP_SYNC_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000
 const DEEP_SYNC_LOOKBACK_DAYS = 180
+
+const ALL_CATEGORIES: SyncCategory[] = ['positions', 'transactions', 'fund_details', 'account']
 
 const RESTORED_MEANWHILE = 'A backup was restored while this sync was running, so the sync was discarded. Sync again.'
 
@@ -117,16 +122,55 @@ class StagedSync implements SyncDatabase {
   succeeded(category: SyncCategory): boolean {
     return this.outcomes.some((log) => log.category === category && log.status === 'success')
   }
+
+  failedCategories(): SyncCategory[] {
+    return ALL_CATEGORIES.filter((category) => !this.succeeded(category))
+  }
 }
 
-/** Fetch one source and save the result. Syncs of the same source run one at a time, across tabs. */
+/** Fetch one source, save the result and record an observation of the portfolio. */
 export async function syncSource(options: SyncSourceOptions): Promise<SourceSyncResult> {
-  const run = () => fetchAndSave(options)
-  return navigator.locks ? navigator.locks.request(`lokfi-sync-${options.provider.source}`, run) : run()
+  return oneAtATime(async () => {
+    const restoreRevision = await getBackupRestoreRevision(options.db)
+    const result = await fetchAndSave(options)
+    if (hasNewValues(result)) await recordObservation(options.db, restoreRevision)
+    return result
+  })
+}
+
+let lastSync: Promise<unknown> = Promise.resolve()
+
+/**
+ * Run syncs one after the other, whatever their source and across tabs. An
+ * observation covers every source and is read back from the database, so no
+ * other sync may replace the data between saving and recording it.
+ */
+function oneAtATime<T>(sync: () => Promise<T>): Promise<T> {
+  if (navigator.locks) return navigator.locks.request('lokfi-sync', sync) as Promise<T>
+  // Without the Web Locks API, at least syncs in this tab take turns
+  const next = lastSync.then(sync)
+  lastSync = next.catch(() => {})
+  return next
+}
+
+/** Without new holdings or balances there is nothing new to record. */
+function hasNewValues({ failures }: SourceSyncResult): boolean {
+  const failed = failures.map(({ category }) => category)
+  return !failed.includes('positions') || !failed.includes('account')
+}
+
+/** The synced data is already saved, so a failure here must not make the sync look failed. */
+async function recordObservation(db: LokfiDatabase, restoreRevision: string | null): Promise<void> {
+  try {
+    await captureObservation(db, CONFIGURED_SOURCES, restoreRevision)
+  } catch (error) {
+    console.error('[sync-runner] Could not record a portfolio observation', error)
+  }
 }
 
 async function fetchAndSave({ db, provider, mode, onProgress }: SyncSourceOptions): Promise<SourceSyncResult> {
   const { source } = provider
+  const run = { id: crypto.randomUUID(), source, mode, startedAt: new Date().toISOString() }
   const restoreRevision = await getBackupRestoreRevision(db)
   const adapter = new DexieSyncAdapter(db, source)
   const staged = new StagedSync(adapter)
@@ -145,7 +189,7 @@ async function fetchAndSave({ db, provider, mode, onProgress }: SyncSourceOption
 
   await new SyncOrchestrator({ provider, database: staged, onProgress }).sync(undefined, since, overrides)
 
-  await db.transaction(
+  const save = db.transaction(
     'rw',
     [
       db.brokeragePositions,
@@ -154,17 +198,32 @@ async function fetchAndSave({ db, provider, mode, onProgress }: SyncSourceOption
       db.brokerageFundDetails,
       db.brokerageAccounts,
       db.brokerageSyncLog,
+      db.brokerageSyncRuns,
       db.settings,
     ],
     async () => {
       await markEventsOutdated(db, source)
       if ((await getBackupRestoreRevision(db)) !== restoreRevision) throw new Error(RESTORED_MEANWHILE)
       await saveStaged(adapter, staged, provider, mode)
+      await db.brokerageSyncRuns.add(finishRun(run, staged.failedCategories()))
       if ((overrides || mode === 'full') && staged.succeeded('fund_details')) {
         await db.settings.put({ key: deepSyncKey(source), value: String(Date.now()) })
       }
     }
   )
+  try {
+    await save
+  } catch (error) {
+    // Nothing was saved. Remember the attempt, unless it belongs to a profile that was replaced.
+    await db
+      .transaction('rw', db.brokerageSyncRuns, db.settings, async () => {
+        if ((await getBackupRestoreRevision(db)) === restoreRevision) {
+          await db.brokerageSyncRuns.add(finishRun(run, ALL_CATEGORIES))
+        }
+      })
+      .catch((logError) => console.error('[sync-runner] Could not record the failed sync', logError))
+    throw error
+  }
 
   await refreshPortfolioEvents(db)
 
@@ -181,6 +240,15 @@ async function fetchAndSave({ db, provider, mode, onProgress }: SyncSourceOption
       .filter((log) => log.status === 'failure')
       .map((log) => ({ category: log.category, message: log.errorMessage ?? 'unknown error' })),
   }
+}
+
+function finishRun(
+  run: Pick<DbBrokerageSyncRun, 'id' | 'source' | 'mode' | 'startedAt'>,
+  failedCategories: SyncCategory[]
+): DbBrokerageSyncRun {
+  const status =
+    failedCategories.length === 0 ? 'complete' : failedCategories.length < ALL_CATEGORIES.length ? 'partial' : 'failed'
+  return { ...run, finishedAt: new Date().toISOString(), status, failedCategories }
 }
 
 /** Runs inside the save transaction: database calls only. */
@@ -244,8 +312,18 @@ export async function syncAllSources(
   onProgress?: (progress: SyncProgress) => void,
   createProvider: typeof createBrokerageProvider = createBrokerageProvider
 ): Promise<AllSourcesSyncResult> {
+  return oneAtATime(() => fetchAndSaveAll(db, onProgress, createProvider))
+}
+
+async function fetchAndSaveAll(
+  db: LokfiDatabase,
+  onProgress: ((progress: SyncProgress) => void) | undefined,
+  createProvider: typeof createBrokerageProvider
+): Promise<AllSourcesSyncResult> {
   const credentials = new CredentialManager(new DexieCredentialStore(db))
   const result: AllSourcesSyncResult = { anyCredentials: false, synced: [], errors: [] }
+  const restoreRevision = await getBackupRestoreRevision(db)
+  let newValues = false
 
   for (const source of CONFIGURED_SOURCES) {
     const stored = await credentials.retrieve(source)
@@ -266,7 +344,8 @@ export async function syncAllSources(
     }
 
     try {
-      const outcome = await syncSource({ db, provider, mode: 'incremental', onProgress })
+      const outcome = await fetchAndSave({ db, provider, mode: 'incremental', onProgress })
+      newValues ||= hasNewValues(outcome)
       const failure = describeSyncFailures(outcome)
       if (failure) result.errors.push(failure)
       else result.synced.push(outcome.displayName)
@@ -275,5 +354,7 @@ export async function syncAllSources(
     }
   }
 
+  // One observation of all sources together, not one after each
+  if (newValues) await recordObservation(db, restoreRevision)
   return result
 }

@@ -169,6 +169,7 @@ syncAllSources(db)                 ← every connected source, one after the oth
        │              results stay in memory
        ├─ 2. save     one database transaction for data, sync log and checkpoints
        └─ 3. follow-up steps on the saved records (e.g. Crypto.com cost basis)
+  └─ captureObservation()         ← once at the end, for all sources together
 ```
 
 Rules to keep:
@@ -180,7 +181,9 @@ Rules to keep:
 - **A full sync never removes history the broker did not return.** For a provider with `maxLookbackDays`, nothing stored is removed. For others, a day is replaced only if the broker returned records for that day.
 - **Genuine repeats are kept.** Two rows with different IDs and the same content are two records, unless the broker renumbered a stored one. `reconcileRows` compares how many the answer holds with how many are stored, so an answer must be complete for the days it covers. If a broker cannot tell copies from repeats, keep one row and list the others in `repeatIds`.
 - **A new broker needs matching rules for events.** `normalizeEvents` treats an unknown source like Tiger: a cash ledger that is the authority on cash. See `docs/portfolio-events.md`.
-- **New work after a sync** (normalizing events, capturing a snapshot) belongs in step 3.
+- **Syncs take turns**, for all brokers and across tabs, until the observation is stored. `syncSource` and `syncAllSources` hold the lock, so never call one inside the other.
+- **Every run is logged** in `brokerageSyncRuns`, in the same transaction as its data.
+- **New work after a sync** (such as normalizing events) belongs in step 3, before the observation is captured. See `docs/portfolio-observations.md`.
 
 ## Existing Implementations
 

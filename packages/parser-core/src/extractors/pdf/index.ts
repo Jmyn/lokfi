@@ -1,4 +1,5 @@
 export { normalizeOcrText } from './ocrNormalizer'
 export { CitibankCreditPdfParser } from './citibank/CitibankCreditPdfParser'
 export { OcbcCreditPdfParser } from './ocbc/OcbcCreditPdfParser'
+export { UobCreditPdfParser } from './uob/UobCreditPdfParser'
 export { GenericPdfParser } from './GenericPdfParser'

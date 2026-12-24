@@ -10,16 +10,23 @@ The Investments page provides tabs for:
 A summary of your portfolio's total value, dividend income, and performance across all connected brokerages. The Overview features a **Portfolio by bucket** chart and a **Performance** chart.
 
 **KPIs:**
-- **Total Portfolio Value** — Sum of all positions (market value or cost basis) plus cash balances across all accounts
+- **Total Portfolio Value** — Sum of all positions at market value plus cash balances across all accounts
 - **Dividends (TTM)** — Total dividend income over the trailing 12 months, converted to your preferred currency
 
 **Performance card:**
 
 The Performance card plots your portfolio value over time as an area chart. Use the time-range pills to switch between **1M, 3M, 6M, 1Y, YTD**, and **All**. Above the chart, the card shows:
-- **Return %** — Percentage change from the first to the last snapshot in the selected range, colored green (gain) or red (loss)
+- **Return %** — Percentage change from the first to the last complete snapshot in the selected range, including deposits and withdrawals, colored green (gain) or red (loss)
 - **Absolute gain/loss** — The same change expressed in your preferred currency
 
-> **Note:** Performance history is built from daily snapshots captured automatically each time you sync. The card shows "Sync again to start building history" until at least two snapshots exist for the selected range. Changing your preferred currency restates historical snapshots using current FX rates.
+Performance history is built from snapshots that Lokfi saves after each sync, whichever page you sync from. A snapshot keeps your holdings, cash, prices and exchange rates as they were, so past values do not change when rates move or you pick another currency.
+
+- **Which day a sync counts for** — Snapshots follow New York trading days. A sync on Tuesday morning in Singapore counts for Monday. A sync while the US market is open counts for that day until you sync after the close.
+- **Incomplete snapshots** — If a broker could not be reached, a price is missing or the total does not match your broker's, the card says why. That snapshot is kept but not charted, and it never replaces a complete one.
+- **Missing days** — Lokfi only syncs while it is open. The card tells you how many trading days have no complete snapshot, and the line runs straight across them.
+- **Older daily totals** — Totals from before this feature stay on the chart but are left out of the return, because they were calculated differently. The return appears once two trading days have a complete snapshot.
+
+The card shows "Sync again to start building history" until there are two points in the selected range.
 
 ### Holdings
 A detailed view of each position — ticker, quantity, current price, market value, and bucket assignment. The holdings view supports filtering by portfolio bucket, searching by ticker or name, and expanding positions to see lot-level detail.

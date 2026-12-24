@@ -209,11 +209,10 @@ async function toBalancePoint(db: LokfiDatabase, observation: DbPortfolioObserva
     db.portfolioObservationCash.where('observationId').equals(observation.id).toArray(),
     db.portfolioObservationPositions.where('observationId').equals(observation.id).toArray(),
   ])
-  // Brokers are read one after the other. #43 records when each one was.
-  const { sources = [] } = observation as { sources?: Array<{ source: string; pricedAt?: string }> }
   return {
     date: observation.valuationDate,
-    timeOf: (source) => sources.find((s) => s.source === source)?.pricedAt ?? observation.capturedAt ?? '',
+    // Brokers are read one after the other.
+    timeOf: (source) => observation.sources?.find((s) => s.source === source)?.pricedAt ?? observation.capturedAt ?? '',
     cash,
     positions,
   }

@@ -19,4 +19,10 @@ export { CdcDebitParser } from './parsers/cdc/CdcDebitParser'
 export { GenericCsvParser } from './parsers/generic/GenericCsvParser'
 export { CustomCsvParser } from './parsers/generic/CustomCsvParser'
 export { computeHeaderFingerprint } from './parsers/generic/csvUtils'
-export { CitibankCreditPdfParser, OcbcCreditPdfParser, GenericPdfParser, normalizeOcrText } from './extractors'
+export {
+  CitibankCreditPdfParser,
+  OcbcCreditPdfParser,
+  UobCreditPdfParser,
+  GenericPdfParser,
+  normalizeOcrText,
+} from './extractors'

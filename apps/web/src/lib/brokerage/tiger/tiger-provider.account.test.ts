@@ -121,3 +121,28 @@ describe('adaptPosition quantity', () => {
     expect(adaptPosition(raw).quantity).toBeCloseTo(0.00773)
   })
 })
+
+describe('cash details', () => {
+  it('keeps what Tiger supplies and leaves the rest unknown', () => {
+    const [sgd, usd] = adaptPrimeAsset({
+      segments: [
+        {
+          category: 'S',
+          currency: 'USD',
+          lockedFunds: 0,
+          initMargin: 40,
+          currencyAssets: [
+            { currency: 'SGD', cashBalance: 5 },
+            { currency: 'USD', cashBalance: 100, cashAvailableForTrade: 80 },
+          ],
+        },
+      ],
+    })
+    expect(usd).toMatchObject({ availableCash: 80, lockedCash: 0, initialMargin: 40 })
+    expect(usd.cashInTransit).toBeUndefined()
+    expect(usd.settledCash).toBeUndefined()
+    // Segment amounts belong to the base currency only
+    expect(sgd.initialMargin).toBeUndefined()
+    expect(sgd.availableCash).toBeUndefined()
+  })
+})

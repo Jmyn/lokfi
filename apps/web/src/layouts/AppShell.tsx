@@ -16,8 +16,10 @@ import {
   Wand2,
 } from 'lucide-react'
 import { useTheme } from 'next-themes'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Toaster } from 'sonner'
+import { db } from '../lib/db/db'
+import { convertDailyTotals } from '../lib/investments/legacyTotals'
 import { AskLokfiProvider } from '../pages/ask/AskLokfiContext'
 import { AskLokfiPanel } from '../pages/ask/AskLokfiPanel'
 
@@ -43,6 +45,10 @@ interface AppShellProps {
 }
 
 export function AppShell(props: AppShellProps) {
+  useEffect(() => {
+    convertDailyTotals(db).catch((error) => console.error('[portfolio-history] Could not convert daily totals', error))
+  }, [])
+
   return (
     <AskLokfiProvider>
       <AppShellLayout {...props} />

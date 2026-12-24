@@ -105,6 +105,10 @@ describe('backup and restore against a real database', () => {
         expect(sorted(tables[name]), name).toEqual(sorted(syntheticProfile[name]))
       } else if (name === 'portfolioBuckets') {
         expect((tables[name] as { name: string }[]).map((b) => b.name).sort()).toEqual(['Cash', 'Growth', 'Income'])
+      } else if (name === 'portfolioObservations' && names.includes('portfolioSnapshots')) {
+        // Older backups with daily totals gain a legacy observation for each
+        const legacy = syntheticProfile.portfolioObservations.filter(({ status }) => status === 'legacy')
+        expect(tables[name], name).toEqual(legacy)
       } else {
         expect(tables[name], name).toEqual([])
       }

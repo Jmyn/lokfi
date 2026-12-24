@@ -189,7 +189,16 @@ export interface TigerPrimeAssetSegment {
   netLiquidation?: number
   unrealizedPL?: number
   /** Cash held in each currency, unconverted */
-  currencyAssets?: Array<{ currency: string; cashBalance?: number; forexRate?: number }>
+  currencyAssets?: Array<{ currency: string; cashBalance?: number; cashAvailableForTrade?: number; forexRate?: number }>
+  // The amounts below are named after the SDK's fields and not confirmed on a
+  // real response. Whatever is missing is recorded as unknown.
+  cashAvailableForTrade?: number
+  cashAvailableForWithdrawal?: number
+  /** Funds in transit */
+  uncollected?: number
+  lockedFunds?: number
+  initMargin?: number
+  maintainMargin?: number
   consolidatedSegTypes?: string[]
 }
 

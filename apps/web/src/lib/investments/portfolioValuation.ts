@@ -44,6 +44,8 @@ export interface PortfolioValuation {
   /** False when something held is missing from the total */
   complete: boolean
   issues: ValuationIssue[]
+  /** Sources whose total was compared with the one the broker reports, whether or not it matched */
+  comparedSources: string[]
 }
 
 const isNumber = (value: number | null | undefined): value is number => value != null && Number.isFinite(value)
@@ -124,6 +126,7 @@ export function valuePortfolio({
   asOf: Date
 }): PortfolioValuation {
   const issues: ValuationIssue[] = []
+  const comparedSources: string[] = []
   const byCurrency = new Map<string, CurrencySubtotal>()
   const add = (code: string, part: 'positions' | 'cash', amount: number) => {
     if (amount === 0) return
@@ -177,6 +180,7 @@ export function valuePortfolio({
       const brokerTotal = sumIn(base, reported, fxRates)
       const ownTotal = sumIn(base, amounts, fxRates)
       if (brokerTotal !== null && ownTotal !== null) {
+        comparedSources.push(source)
         const tolerance = Math.max(BROKER_TOLERANCE_MIN, Math.abs(brokerTotal) * BROKER_TOLERANCE_PCT)
         const difference = ownTotal - brokerTotal
         if (Math.abs(difference) > tolerance) {
@@ -223,6 +227,7 @@ export function valuePortfolio({
     subtotals,
     complete: !issues.some(({ kind }) => kind === 'missing_mark' || kind === 'missing_cash' || kind === 'missing_fx'),
     issues,
+    comparedSources,
   }
 }
 

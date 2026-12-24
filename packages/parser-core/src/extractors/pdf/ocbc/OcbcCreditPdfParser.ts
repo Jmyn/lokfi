@@ -29,6 +29,7 @@ const AMOUNT_RE = /[(]?[$SGD]*\s*[\d,]+\.\d{2}[)]?/
 
 export class OcbcCreditPdfParser implements StatementParser {
   readonly label = 'OCBC Credit PDF'
+  readonly format = 'pdf'
   detect(text: string): boolean {
     if (!text) return false
     const sample = text.slice(0, 3000).toLowerCase()

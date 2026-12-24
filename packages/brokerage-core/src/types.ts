@@ -48,6 +48,8 @@ export interface BrokeragePosition {
   quantity: number
   avgCost: number
   marketValue?: number
+  /** Price per unit as reported by the broker, before any contract multiplier */
+  latestPrice?: number
   unrealizedPnl?: number
   unrealizedPnlPercent?: number
   /** ISO-8601 timestamp of when this position was last fetched */
@@ -126,7 +128,28 @@ export interface BrokerageFundDetail {
 
 // ── Account ───────────────────────────────────────────────────────────────
 
-export interface BrokerageAccount {
+/**
+ * What a cash balance can and cannot be used for, as far as the broker says.
+ * An absent amount is unknown, not zero. Amounts a broker gives only for a
+ * whole segment are on the record of the segment's base currency.
+ */
+export interface BrokerageCashDetails {
+  /** Cash from settled trades */
+  settledCash?: number
+  /** Free for new trades, which can include borrowing power */
+  availableCash?: number
+  withdrawableCash?: number
+  /** Funding on its way in or out */
+  cashInTransit?: number
+  /** Reserved for pending commitments such as open orders */
+  lockedCash?: number
+  /** Collateral required to open the current positions */
+  initialMargin?: number
+  /** Collateral required to keep the current positions */
+  maintenanceMargin?: number
+}
+
+export interface BrokerageAccount extends BrokerageCashDetails {
   /** Natural key: `${source}_${currency}`, plus the segment when there is one */
   id: string
   source: BrokerageSource

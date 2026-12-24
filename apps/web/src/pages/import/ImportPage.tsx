@@ -8,6 +8,7 @@ import {
   PREDEFINED_SOURCES,
   ParseError,
   ParserRegistry,
+  UobCreditPdfParser,
   computeHeaderFingerprint,
   generateTransactionHash,
 } from '@lokfi/parser-core'
@@ -46,8 +47,9 @@ export function ImportPage() {
       r.register(new CustomCsvParser(profile))
     }
     r.register(new CdcDebitParser())
-    // OCBC's detector can match an OCBC mention in an otherwise valid Citi statement.
+    // Run specific layouts before OCBC, which can match a bank mention in a transaction.
     r.register(new CitibankCreditPdfParser())
+    r.register(new UobCreditPdfParser())
     r.register(new OcbcCreditPdfParser())
     r.register(new GenericPdfParser())
     r.registerFallback(new GenericCsvParser())
@@ -135,7 +137,7 @@ export function ImportPage() {
         } else {
           // CSV/text: read as text directly
           const text = await file.text()
-          parser = registry.getParser(text)
+          parser = registry.getParser(text, 'csv')
           if (!parser) throw new ParseError('No parser found for this file')
           const statement = parser.parse(text)
 
