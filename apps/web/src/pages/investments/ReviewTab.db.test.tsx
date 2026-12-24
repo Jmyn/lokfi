@@ -1,5 +1,5 @@
 import 'fake-indexeddb/auto'
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { afterEach, beforeEach, expect, it } from 'vitest'
@@ -99,4 +99,57 @@ it('settles a whole group of equal questions at once, and undoes it at once', as
   await user.click(await screen.findByText('Undo all 3'))
   expect(await screen.findByText('To review (2)')).toBeTruthy()
   expect(await types()).toEqual(['UNKNOWN', 'UNKNOWN', 'UNKNOWN', 'UNKNOWN'])
+})
+
+it('explains a trade whose cash does not add up, and joins it on request', async () => {
+  const sale = (id: string, symbol: string) => ({
+    id: `tiger_${id}`,
+    source: 'tiger',
+    orderId: id,
+    symbol,
+    action: 'SELL' as const,
+    quantity: 10,
+    price: 100,
+    currency: 'USD',
+    commission: 2,
+    secType: 'STK' as const,
+    executedAt: '2026-06-10T15:00:00.000Z',
+  })
+  const part = (id: string, amount: number, symbol: string) =>
+    cash(id, amount, '2026-06-10', { rawType: 'Trade', classifiedType: 'TRADE', action: 'SELL', symbol })
+  await db.brokerageFundDetails.clear()
+  await db.brokerageTransactions.bulkAdd([sale('1', 'AAA'), sale('2', 'BBB')])
+  await db.brokerageFundDetails.bulkAdd([part('a', 400, 'AAA'), part('b', 300, 'AAA'), part('c', 500, 'BBB')])
+  await db.settings.clear()
+  await refreshPortfolioEvents(db)
+
+  const user = userEvent.setup()
+  render(<Page />)
+  // Both trades are open at once, and there is no answer for all of them.
+  expect(await screen.findByText('2 events')).toBeTruthy()
+  expect(screen.queryByText(/^All look right|^Count each/)).toBeNull()
+  expect(screen.getAllByText('Yes, same trade')).toHaveLength(2)
+
+  const card = screen.getByText('Sold 10 AAA at 100 USD').closest('li')!
+  const rows = [...card.querySelectorAll('tr')].map((row) => [...row.children].map((c) => c.textContent))
+  expect(rows).toEqual([
+    ['The trade', '2026-06-10', 'Sold 10 AAA at 100 USD', 'should be about 1,000.00 USD'],
+    ['Cash entry', '2026-06-10', 'Trade SELL AAA', '400.00 USD'],
+    ['Cash entry', '2026-06-10', 'Trade SELL AAA', '300.00 USD'],
+    ['Cash not found', '300.00 USD'],
+  ])
+  expect(card.textContent).toContain('Counts one sale with 700.00 USD. Your totals stay as they are now.')
+  expect(card.textContent).toContain(
+    'Keeps 700.00 USD and also counts about 998.00 USD for this trade, unless another entry may fit it.'
+  )
+
+  const total = async () =>
+    (await loadPortfolioEvents(db)).events.reduce((sum, event) => sum + (event.netAmount ?? 0), 0)
+  expect(await total()).toBe(1200)
+  await user.click(within(card).getByText('Yes, same trade'))
+  await waitFor(() => expect(screen.getAllByText('Yes, same trade')).toHaveLength(1))
+  expect(await total()).toBe(1200)
+  await user.click(screen.getByText('No, separate'))
+  expect(await screen.findByText('Nothing needs your attention.')).toBeTruthy()
+  expect(await total()).toBe(2198)
 })

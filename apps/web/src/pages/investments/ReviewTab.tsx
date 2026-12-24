@@ -1,30 +1,26 @@
 import { useLiveQuery } from 'dexie-react-hooks'
 import { useState } from 'react'
 import { db } from '../../lib/db/db'
-import type { DbPortfolioEventOverride, EventReviewKind, PortfolioEventType } from '../../lib/db/portfolioHistory'
+import type { DbPortfolioEventOverride, PortfolioEventType } from '../../lib/db/portfolioHistory'
 import { securityKeyOf } from '../../lib/investments/events/normalizeEvents'
 import {
   type Correction,
   type EffectiveEvent,
+  type EventRecord,
   type PortfolioEvents,
   removeCorrections,
   saveCorrections,
 } from '../../lib/investments/events/portfolioEvents'
 import { type QuestionGroup, groupQuestions, rawTypeOf } from '../../lib/investments/events/questionGroups'
 import { type BridgeRow, type BridgeStatus, checkBalances } from '../../lib/investments/events/reconcileEvents'
+import {
+  type Answer,
+  type Question,
+  groupQuestionOf,
+  questionsOf,
+  repeatCount,
+} from '../../lib/investments/events/reviewQuestions'
 import { SOURCE_NAMES, TYPE_LABELS, border, buttonClass, inputClass, money, muted, number } from './investmentUi'
-
-const QUESTIONS: Record<EventReviewKind, string> = {
-  unclassified: 'Lokfi does not know this kind of entry. Choose what it is.',
-  possible_same_trade:
-    'This trade and this cash entry look alike, but the amounts differ. Only the cash entry is counted until you decide.',
-  no_cash_entry: 'Your broker lists no cash entry for this trade. The amount is calculated from its price and fee.',
-  no_fill: 'There is a cash entry but no matching trade, so the number of units is not known.',
-  unpaired_conversion: 'The other side of this currency exchange is missing or not clear.',
-  unclear_option: 'Lokfi could not tell which contract or share trade this belongs to.',
-  repeated_entry:
-    'Your broker sent identical entries. They could be real repeats or copies for a linked account, so they are counted once.',
-}
 
 const PAGE_SIZE = 50
 const GROUP_PAGE_SIZE = 10
@@ -191,28 +187,6 @@ const answer = (event: EffectiveEvent, correction: Partial<Correction>) => ({
   correction: { changes: event.override?.changes ?? {}, note: event.override?.note, ...correction },
 })
 
-/** The answers besides editing, as button text for one event or a whole group */
-function answersTo(
-  kinds: EventReviewKind[],
-  entries?: number
-): Array<[label: string, decision?: Correction['decision']]> {
-  const all = entries === undefined
-  if (kinds.includes('possible_same_trade'))
-    return all
-      ? [
-          ['Each pair is the same trade', 'same_trade'],
-          ['Each pair is two trades', 'separate'],
-        ]
-      : [
-          ['Same trade', 'same_trade'],
-          ['Two separate trades', 'separate'],
-        ]
-  if (kinds.includes('repeated_entry'))
-    return [[all ? 'Count each once' : 'Count once'], [all ? 'Count every entry' : `Count all ${entries}`, 'count_all']]
-  if (kinds.length === 0 || kinds.includes('unclassified')) return []
-  return [[all ? 'All look right' : 'Looks right']]
-}
-
 function groupBatches(events: EffectiveEvent[]): Item[] {
   const batches = new Map<string, Item>()
   for (const event of events) {
@@ -225,11 +199,81 @@ function groupBatches(events: EffectiveEvent[]): Item[] {
   return [...batches.values()]
 }
 
-function GroupCard({ item: { events, group } }: { item: Item }) {
+/** Each answer with what it changes, so nobody has to try one to find out */
+function Answers({
+  answers,
+  busy,
+  onAnswer,
+}: { answers: Answer[]; busy: boolean; onAnswer: (answer: Answer) => void }) {
+  if (answers.length === 0) return null
+  return (
+    <ul className="mt-3 space-y-2">
+      {answers.map((answer) => (
+        <li key={answer.label} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+          <button className={buttonClass} style={border} disabled={busy} onClick={() => onAnswer(answer)}>
+            {answer.label}
+          </button>
+          <span className={muted}>{answer.effect}</span>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+function QuestionText({ question, currency }: { question: Question; currency: string }) {
+  const { title, explanation, findings, missing } = question
+  const isMissing = missing !== undefined && missing >= 0.01
+  const cell = 'py-1.5 pr-4 align-top'
+  return (
+    <div className="text-sm mt-3">
+      <p className="font-medium text-gray-900 dark:text-white">{title}</p>
+      <p className="mt-1">{explanation}</p>
+      {findings.length > 0 && (
+        <div className="overflow-x-auto mt-2">
+          <table className="w-full tabular-nums">
+            <tbody>
+              {findings.map(({ label, date, amount, currency, isEstimate, record }, i) => (
+                <tr key={record?.record.id ?? i} className="border-b" style={border}>
+                  <td className={`${cell} whitespace-nowrap`}>{label}</td>
+                  <td className={`${cell} whitespace-nowrap ${muted}`}>{date}</td>
+                  <td className={`${cell} w-full`}>{record && shortRecord(record)}</td>
+                  <td className="py-1.5 text-right whitespace-nowrap">
+                    {isEstimate && amount !== undefined ? 'should be about ' : ''}
+                    {money(amount, currency)}
+                  </td>
+                </tr>
+              ))}
+              {missing !== undefined && Math.abs(missing) >= 0.01 && (
+                <tr className="font-medium">
+                  <td className={cell} colSpan={3}>
+                    {isMissing ? 'Cash not found' : 'More cash than expected'}
+                  </td>
+                  <td className="py-1.5 text-right whitespace-nowrap">{money(Math.abs(missing), currency)}</td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {isMissing && (
+        <p className="mt-2">
+          The rest may not be in Lokfi yet. If you have not run a Full Sync recently, run one in Brokerage Settings
+          before you answer.
+        </p>
+      )}
+    </div>
+  )
+}
+
+function GroupCard({ item: { events, group }, all }: { item: Item; all: EffectiveEvent[] }) {
   const { act, busy, error } = useAction()
-  const [limit, setLimit] = useState(0)
-  const [type, setType] = useState<PortfolioEventType | ''>('')
+  const question = group && groupQuestionOf(group.kinds)
+  const answers = question?.answers ?? []
   const kinds = group?.kinds ?? []
+  const canSetType = kinds.includes('unclassified') && answers.length === 0 && !kinds.includes('possible_same_trade')
+  // Without an answer for all, the events themselves are what to look at.
+  const [limit, setLimit] = useState(question && answers.length === 0 && !canSetType ? GROUP_PAGE_SIZE : 0)
+  const [type, setType] = useState<PortfolioEventType | ''>('')
   const names = [...new Set(events.map((event) => TYPE_LABELS[event.type]))]
   const dates = events.map((event) => event.occurredAt.slice(0, 10)).sort()
   const save = (correction: Partial<Correction>) =>
@@ -263,24 +307,15 @@ function GroupCard({ item: { events, group } }: { item: Item }) {
         {dates[0]} to {dates.at(-1)}, {SOURCE_NAMES[events[0].source] ?? events[0].source}
         {group ? '' : ', answered together'}
       </p>
-      {kinds.map((kind) => (
-        <p key={kind} className="text-sm mt-3">
-          {QUESTIONS[kind]}
-        </p>
-      ))}
+      {question && (
+        <div className="text-sm mt-3">
+          <p className="font-medium text-gray-900 dark:text-white">{question.title}</p>
+          <p className="mt-1">{question.explanation}</p>
+        </div>
+      )}
+      <Answers answers={answers} busy={busy} onAnswer={({ decision }) => save(decision ? { decision } : {})} />
       <div className="flex flex-wrap items-center gap-2 mt-3">
-        {answersTo(kinds).map(([label, decision]) => (
-          <button
-            key={label}
-            className={buttonClass}
-            style={border}
-            disabled={busy}
-            onClick={() => save(decision ? { decision } : {})}
-          >
-            {label}
-          </button>
-        ))}
-        {kinds.includes('unclassified') && (
+        {canSetType && (
           <>
             <select
               aria-label="Type for all"
@@ -327,7 +362,7 @@ function GroupCard({ item: { events, group } }: { item: Item }) {
       {limit > 0 && (
         <ul className="space-y-3 mt-4">
           {events.slice(0, limit).map((event) => (
-            <EventCard key={event.id} event={event} />
+            <EventCard key={event.id} event={event} all={all} />
           ))}
         </ul>
       )}
@@ -388,9 +423,9 @@ function EventSection({ portfolio: { events, unusedOverrides } }: { portfolio: P
           .slice(0, limit)
           .map((item) =>
             item.events.length === 1 ? (
-              <EventCard key={item.events[0].id} event={item.events[0]} />
+              <EventCard key={item.events[0].id} event={item.events[0]} all={events} />
             ) : (
-              <GroupCard key={item.key} item={item} />
+              <GroupCard key={item.key} item={item} all={events} />
             )
           )}
         {filter === 'corrected' &&
@@ -419,15 +454,14 @@ function UnusedAnswer({ override }: { override: DbPortfolioEventOverride }) {
   )
 }
 
-function EventCard({ event }: { event: EffectiveEvent }) {
+function EventCard({ event, all }: { event: EffectiveEvent; all: EffectiveEvent[] }) {
   const [editing, setEditing] = useState(false)
   const { act, busy, error } = useAction()
-  const kinds = new Set(event.review?.map(({ kind }) => kind))
+  const questions = questionsOf(event, all, (amount) => money(amount, event.currency))
+  // Its cash is what the question is about.
+  const isCashOpen = questions.some(({ kind }) => kind === 'possible_same_trade')
   const rawType = rawTypeOf(event)
-  const repeats = event.records.reduce(
-    (count, { record }) => count + (('repeatIds' in record && record.repeatIds?.length) || 0),
-    0
-  )
+  const repeats = repeatCount(event)
 
   const save = (correction: Partial<Correction>) =>
     act(async () => {
@@ -453,7 +487,7 @@ function EventCard({ event }: { event: EffectiveEvent }) {
         <span className="tabular-nums">
           {event.quantity !== undefined && <span className={`mr-4 ${muted}`}>{number(event.quantity)} units</span>}
           {event.amountSource === 'estimate' ? 'about ' : ''}
-          {money(event.netAmount, event.currency)}
+          {!isCashOpen && money(event.netAmount, event.currency)}
         </span>
       </div>
       <p className={`text-xs mt-1 ${muted}`}>
@@ -463,21 +497,25 @@ function EventCard({ event }: { event: EffectiveEvent }) {
           : ''}
       </p>
 
-      {[...kinds].map((kind) => (
-        <p key={kind} className="text-sm mt-3">
-          {QUESTIONS[kind]}
-        </p>
+      {questions.map((question) => (
+        <QuestionText key={question.kind} question={question} currency={event.currency} />
       ))}
+      {!editing && (
+        <Answers
+          answers={questions[0]?.answers ?? []}
+          busy={busy}
+          onAnswer={({ decision }) => save(decision ? { decision } : {})}
+        />
+      )}
 
       <details className="mt-3 text-sm">
         <summary className={`cursor-pointer ${muted}`}>
-          Broker records ({event.records.length + (kinds.has('possible_same_trade') ? 1 : 0)})
+          Broker records ({event.records.length + event.candidates.length})
         </summary>
         <ul className="mt-2 space-y-1">
-          {event.records.map((entry) => (
+          {[...event.records, ...event.candidates].map((entry) => (
             <li key={entry.record.id}>{describeRecord(entry)}</li>
           ))}
-          {event.review?.map(({ record }) => record && <OtherRecord key={record.recordId} {...record} />)}
           {repeats > 0 && <li>Sent {repeats + 1} times</li>}
         </ul>
       </details>
@@ -494,9 +532,6 @@ function EventCard({ event }: { event: EffectiveEvent }) {
         <EditForm event={event} busy={busy} onSave={save} onCancel={() => setEditing(false)} />
       ) : (
         <div className="flex flex-wrap gap-2 mt-3">
-          {answersTo([...kinds], repeats + 1).map(([label, decision]) =>
-            button(label, () => save(decision ? { decision } : {}))
-          )}
           {button('Edit', () => setEditing(true))}
           {event.override && button('Undo', () => act(() => removeCorrections(db, [event.override!])))}
         </div>
@@ -506,19 +541,17 @@ function EventCard({ event }: { event: EffectiveEvent }) {
   )
 }
 
-function OtherRecord({ recordTable, recordId }: { recordTable: string; recordId: string }) {
-  const entry = useLiveQuery(async (): Promise<EffectiveEvent['records'][number] | undefined> => {
-    if (recordTable === 'brokerageTransactions') {
-      const record = await db.brokerageTransactions.get(recordId)
-      return record && { recordTable: 'brokerageTransactions', record }
-    }
-    const record = await db.brokerageFundDetails.get(recordId)
-    return record && { recordTable: 'brokerageFundDetails', record }
-  }, [recordTable, recordId])
-  return entry ? <li>{describeRecord(entry)}</li> : null
+/** What a record is about, for lines that already show its date and amount */
+function shortRecord(entry: EventRecord): string {
+  if (entry.recordTable === 'brokerageTransactions') {
+    const { action, quantity, symbol, identifier, price, currency } = entry.record
+    return `${action === 'BUY' ? 'Bought' : 'Sold'} ${number(quantity)} ${identifier ?? symbol} at ${number(price)} ${currency}`
+  }
+  const { rawType, action, symbol } = entry.record
+  return [rawType, action, symbol].filter(Boolean).join(' ')
 }
 
-function describeRecord(entry: EffectiveEvent['records'][number]): string {
+function describeRecord(entry: EventRecord): string {
   if (entry.recordTable === 'brokerageTransactions') {
     const { action, quantity, symbol, identifier, price, currency, commission, executedAt } = entry.record
     const fee = commission ? `, fee ${money(commission, currency)}` : ''
