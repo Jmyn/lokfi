@@ -182,7 +182,7 @@ export const exportFixture = {
     }),
     ledger('F1', '2026-12-21', 'FEE', 'Commission', { amount: -1.99, symbol: 'VTI' }),
     ledger('T5', '2026-02-10', 'TRADE', 'Trade', { amount: -24000, symbol: 'VTI', action: 'BUY' }),
-    ledger('T9', '2026-12-03', 'TRADE', 'Trade', { amount: 700, symbol: 'OLD' }),
+    ledger('T9', '2026-12-03', 'TRADE', 'Trade', { amount: 700, symbol: 'OLD', action: 'SELL' }),
     ledger('D1', '2026-12-05', 'DIVIDEND', 'Dividend', { amount: 105, symbol: 'SGOV' }),
     ledger('W1', '2026-12-05', 'DIVIDEND_TAX', 'Dividend Tax', { amount: -31.5, symbol: 'SGOV' }),
     ledger('W2', '2026-12-08', 'DIVIDEND_TAX', 'Dividend Tax', { amount: 10.5, symbol: 'SGOV' }),

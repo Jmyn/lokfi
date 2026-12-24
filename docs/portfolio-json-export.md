@@ -70,6 +70,8 @@ Every ID is replaced with a code, such as `evt_` and 24 hexadecimal digits: an H
 
 Fields are written one by one, never by copying a record. Left out are credentials, account numbers, record IDs, broker descriptions, notes, names of outside balances, error messages and everything about bank accounts. Included, because an analysis needs them, are symbols, security names, bucket and strategy names, and the broker's type of an entry, such as "Commission". `account` is the broker and segment, such as `tiger:SEC`.
 
+Tiger's cash ledger has no symbol field, so Lokfi cuts the symbol from a description that can also be other text. The JSON names a symbol from there only if a holding or a fill has it, or a Buy or Sell entry with a ticker does (`symbols.ts`). Otherwise `symbol` is `null` and the amounts stay. This is the one value that the text export can show and the JSON does not: its DISTRIBUTIONS and ledger trades print the symbol unchecked.
+
 The files contain real holdings and amounts. Whoever receives them can read these.
 
 ## Versions

@@ -3,6 +3,7 @@ import Ajv2020 from 'ajv/dist/2020'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { EXPORTED_AT, PUT, UNCOVERED_CALL, loadExportFixture } from '../../../test/exportFixture'
 import { loadSyntheticProfile } from '../../../test/syntheticProfile'
+import { adaptFundDetail } from '../../brokerage/tiger/tiger-adapter'
 import { buildBackupPayload, importBackupPayload, normalizeBackupForImport } from '../../db/backup'
 import { db } from '../../db/db'
 import type { CurrentExport, HistoryExport } from './buildJsonExport'
@@ -378,6 +379,58 @@ describe('privacy', () => {
   it('exports no raw IDs, notes, descriptions, keys or error messages', async () => {
     const all = (await current()).json + JSON.stringify(await history())
     expect(all).not.toMatch(/private|observation:|trade:|cash:|bucket_/)
+  })
+
+  it('exports no description that the broker adapter took for a symbol', async () => {
+    const clean = JSON.stringify([(await current()).json, await history()])
+    expect(clean).toContain('"symbol\\": \\"SGOV')
+    const rows = [
+      ['Dividend', 'TRANSFER FROM ACCOUNT 12345678'],
+      ['Dividend Tax', 'TRANSFER FROM ACCOUNT 12345678'],
+      ['Dividend Tax', '87654321-JOHN'],
+      ['Dividend', 'JOHN'],
+      ['Commission', 'JOHN'],
+      ['Transfer', 'JOHN'],
+      ['Trade', 'JOHN'],
+      ['Trade', 'Seller JOHN 12345678'],
+      ['Trade', 'Buy-87654321'],
+      ['Trade', 'Sell-XDTE'],
+      ['Dividend', 'XDTE-DIVIDEND'],
+    ].map(
+      ([type, desc], id) => adaptFundDetail({ id, type, desc, amount: 7 + id, businessDate: '2026-12-09' } as never)!
+    )
+    expect(rows[0].symbol).toBe('TRANSFER FROM ACCOUNT 12345678')
+    await db.brokerageFundDetails.bulkAdd(rows)
+
+    const { file, json } = await current()
+    const all = json + JSON.stringify(await history())
+    expect(all).not.toMatch(/ACCOUNT|JOHN|12345678|87654321|SELLER/)
+    expect(schemaErrors(file)).toEqual([])
+    // The payments stay, and a ticker that the ledger traded is kept
+    const paid = file.distributions.payments.filter(({ payDate }) => payDate === '2026-12-09')
+    expect(paid.map(({ symbol, netAmount }) => [symbol, netAmount]).sort()).toEqual([
+      [null, 10],
+      [null, 15],
+      [null, 9],
+      ['XDTE', 17],
+    ])
+  })
+
+  it('reads the key and the records in one step, so a restore cannot come between them', async () => {
+    const before = await current()
+    const backup = JSON.parse(JSON.stringify(await buildBackupPayload(db)))
+    backup.exportIdentity[0].key = 'another-key'
+    backup.brokeragePositions = []
+    const [{ json }] = await Promise.all([
+      createJsonExport(db, EXPORTED_AT),
+      importBackupPayload(db, normalizeBackupForImport(backup)),
+    ])
+    const during = JSON.parse(json.text) as CurrentExport
+    const after = (await current()).file
+    expect(after.export.idSpace).not.toBe(before.file.export.idSpace)
+    expect(after.positions).toEqual([])
+    const isOld = during.export.idSpace === before.file.export.idSpace
+    expect(during.positions).toHaveLength(isOld ? 7 : 0)
   })
 
   it('gives the same file for the same data, and other codes for another key', async () => {

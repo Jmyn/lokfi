@@ -35,21 +35,19 @@ import { eventFinder, findOpenEvents, strategyFlows, strategyIncome } from '../s
 import { type CodeOf, contentHash, withCodes } from './codes'
 import { CURRENT_GUIDE, HISTORY_GUIDE } from './guide'
 import type { JsonExportData } from './readExportData'
+import { type SafeSymbol, createSafeSymbol, safeSecurityKey } from './symbols'
 
 export const JSON_EXPORT_FORMAT = 'lokfi.portfolio'
 /** Raise the second number for new fields, and the first when old readers would misread the file. */
 export const JSON_EXPORT_VERSION = '2.0'
 
 const VALUED_IN = ['USD', 'SGD', 'HKD'] as const
-const TEXT_UNKNOWN = 'unknown'
 
 /** Unknown amounts become null. Rounding only removes floating point noise. */
 function known(value: number | null | undefined): number | null {
   if (value == null || !Number.isFinite(value)) return null
   return Number(value.toFixed(8)) + 0
 }
-
-const nullIfUnknown = (symbol: string | null | undefined) => (symbol && symbol !== TEXT_UNKNOWN ? symbol : null)
 
 const accountOfPosition = ({ source, secType }: BrokeragePosition) =>
   source === 'cdc' ? 'cdc:SPOT' : `${source}:${segmentOf(secType)}`
@@ -59,7 +57,7 @@ const accountOfCash = ({ source, segType }: BrokerageAccount) =>
 
 // ── History by month ────────────────────────────────────────────────────────
 
-function buildEvent(event: EffectiveEvent, rowOf: Map<string, TransactionRow>, codeOf: CodeOf) {
+function buildEvent(event: EffectiveEvent, rowOf: Map<string, TransactionRow>, safeSymbol: SafeSymbol, codeOf: CodeOf) {
   const fill = event.records.find((entry) => entry.recordTable === 'brokerageTransactions')
   /** The exchange's trade date, as in the text export. Ledger entries have only a date. */
   const dateOf = (at: string) =>
@@ -74,8 +72,8 @@ function buildEvent(event: EffectiveEvent, rowOf: Map<string, TransactionRow>, c
     source: event.source,
     account: event.accountId ?? event.source,
     type: event.type as string,
-    securityKey: event.securityKey ?? null,
-    symbol: event.symbol ?? null,
+    securityKey: safeSecurityKey(safeSymbol, event.source, event.securityKey),
+    symbol: safeSymbol(event.source, event.symbol),
     contract: event.identifier ?? null,
     quantity: known(event.quantity),
     price: known(event.price),
@@ -92,12 +90,19 @@ function buildEvent(event: EffectiveEvent, rowOf: Map<string, TransactionRow>, c
     ...(event.inKindValue !== undefined && { inKindValue: known(event.inKindValue) }),
     correctedByUser: event.override !== undefined,
     review: (event.review ?? []).map(({ kind }) => kind as string),
-    records: event.records.map((entry) => buildRecord(entry, rowOf, codeOf)).sort((a, b) => (a.id < b.id ? -1 : 1)),
+    records: event.records
+      .map((entry) => buildRecord(entry, rowOf, safeSymbol, codeOf))
+      .sort((a, b) => (a.id < b.id ? -1 : 1)),
   }
 }
 
 /** One broker record, with the values of its line in the text export if it has one */
-function buildRecord(entry: EffectiveEvent['records'][number], rowOf: Map<string, TransactionRow>, codeOf: CodeOf) {
+function buildRecord(
+  entry: EffectiveEvent['records'][number],
+  rowOf: Map<string, TransactionRow>,
+  safeSymbol: SafeSymbol,
+  codeOf: CodeOf
+) {
   const { record } = entry
   const row = rowOf.get(record.id)
   const id = codeOf('rec', record.id)
@@ -107,7 +112,8 @@ function buildRecord(entry: EffectiveEvent['records'][number], rowOf: Map<string
       kind: row.kind as string,
       date: row.date,
       type: row.type,
-      symbol: row.symbol || null,
+      // A fill names its instrument in a field of its own
+      symbol: row.kind === 'fill' ? row.symbol || null : safeSymbol(row.source, row.symbol),
       quantity: known(row.quantity),
       price: known(row.price),
       currency: row.currency,
@@ -125,7 +131,7 @@ function buildRecord(entry: EffectiveEvent['records'][number], rowOf: Map<string
     kind: 'ledger',
     date: detail?.businessDate.slice(0, 10) ?? '',
     type: type ?? detail?.classifiedType ?? 'UNKNOWN',
-    symbol: detail?.symbol ?? null,
+    symbol: detail ? safeSymbol(detail.source, detail.symbol) : null,
     quantity: null,
     price: null,
     currency: record.currency,
@@ -191,8 +197,9 @@ function buildMonths(data: JsonExportData, exportedAt: Date, codeOf: CodeOf) {
   const { exportDate, transactionsWindowStart } = getExportWindows(exportedAt)
   // Rows of all dates, because older months are exported too
   const rowOf = new Map(buildTransactionRows(data, '9999', '').map((row) => [row.recordId, row]))
+  const safeSymbol = createSafeSymbol(data)
   const events = data.events
-    .map((event) => buildEvent(event, rowOf, codeOf))
+    .map((event) => buildEvent(event, rowOf, safeSymbol, codeOf))
     .sort((a, b) => b.date.localeCompare(a.date) || (a.id < b.id ? -1 : 1))
   const closes = dailyCloses(data.observations).map(({ date, observation }) => ({
     date,
@@ -442,6 +449,7 @@ function buildCurrent(data: JsonExportData, exportedAt: Date, codeOf: CodeOf) {
     }))
 
   const allocation = allocatePortfolio(snapshotNow(positions, accounts), data.strategyEntries)
+  const safeSymbol = createSafeSymbol(data)
   const summary = buildDistributionSummary(data, windows, createUsdRateLookup(data.fxRates))
   const usdRate = createDatedUsdRateLookup(data.fxRates)
   const sync = buildSync(data)
@@ -514,7 +522,7 @@ function buildCurrent(data: JsonExportData, exportedAt: Date, codeOf: CodeOf) {
         to: windows.exportDate,
         payments: summary.payments.map((payment) => ({
           payDate: payment.payDate,
-          symbol: nullIfUnknown(payment.symbol),
+          symbol: safeSymbol(payment.source, payment.symbol),
           currency: payment.currency,
           grossAmount: known(payment.gross),
           withholdingTax: known(payment.tax),
@@ -522,7 +530,9 @@ function buildCurrent(data: JsonExportData, exportedAt: Date, codeOf: CodeOf) {
         })),
         monthlyNetBySymbol: summary.bySymbol.map((row) => ({
           month: row.month,
-          symbol: nullIfUnknown(row.symbol),
+          symbol: summary.payments.some((p) => p.symbol === row.symbol && safeSymbol(p.source, p.symbol))
+            ? row.symbol
+            : null,
           currency: row.currency,
           netAmount: known(row.net),
         })),
@@ -677,7 +687,10 @@ function buildCurrent(data: JsonExportData, exportedAt: Date, codeOf: CodeOf) {
     }
     const { rows = [], opening } = data.balanceCheck ?? {}
     for (const row of rows.filter(({ status }) => status === 'difference')) {
-      const what = row.kind === 'cash' ? `${row.label} cash` : `units of ${row.label}`
+      // A contract has no colon and comes from the holdings or fills
+      const isSafe = !row.label.includes(':') || safeSecurityKey(safeSymbol, row.source, row.label)
+      const units = isSafe ? row.label : 'a holding whose symbol is not certain'
+      const what = row.kind === 'cash' ? `${row.label} cash` : `units of ${units}`
       const { difference = 0 } = row
       add(
         'balance_difference',
