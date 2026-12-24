@@ -15,6 +15,7 @@ An event ID comes from its main record: `trade:<record ID>` for a fill, `cash:<r
 ## Fields
 
 - `quantity` is signed: positive adds units. `netAmount` is the signed effect on cash after fees and taxes. Missing means unknown, never zero.
+- `cashMoves` lists the parts of `netAmount` with their dates, when any of it was booked on another day than the trade.
 - `amountSource: 'estimate'` means the amount was calculated from a fill because no cash entry exists yet.
 - `accountId` is the source and segment, such as `tiger:SEC`. It is not the broker's account number.
 - `groupId` joins events that belong together but stay separate: both legs of a conversion, or an assignment and its shares.
@@ -37,10 +38,11 @@ Fills carry their price and fee, so they are the authority. Journal entries of t
 
 ## Balance check
 
-`bridgeBalances` compares opening balance plus events with the closing balance, for cash by source, segment and currency, and for units by source and security. Tolerances are 0.05 for cash and 0.000001 for units. Events with a time are compared with the moment the broker was read; ledger entries have only a date and are compared with the New York trading date. A missing balance gives no result. A holding that is absent from a complete observation counts as zero.
+`bridgeBalances` compares opening balance plus events with the closing balance, for cash by source, segment and currency, and for units by source and security. Tolerances are 0.05 for cash and 0.000001 for units. Events with a time are compared with the moment the broker was read; ledger entries have only a date and are compared with the New York trading date. Units count at the time of the fill, and cash on the day the ledger booked it, separately for each entry. An entry of the trade day takes the time of the fill. A missing balance gives no result. A holding that is absent from a complete observation counts as zero.
 
 ## Not verified on a real account
 
 - The names Tiger uses for assignments, exercises, expiries and corporate actions. Unknown names become questions.
 - Whether Tiger names the account on each ledger entry. Without it, identical entries are a question.
+- Whether Tiger's cash balance changes on the ledger's booking day, as the balance check assumes, or already at the trade.
 - Whether fee entries name the symbol of their trade. Without it, they stay separate events.

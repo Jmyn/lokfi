@@ -54,6 +54,11 @@ export interface DbPortfolioEvent {
   currency: string
   /** Signed cash effect in `currency`, after fees and taxes */
   netAmount?: number
+  /**
+   * When the cash moved, if any of it was booked on another day than the trade.
+   * The amounts add up to `netAmount`. Absent means all of it at `occurredAt`.
+   */
+  cashMoves?: Array<{ at: string; amount: number }>
   fees?: number
   taxes?: number
   /** Symbol as the broker wrote it, also when the exact security is not known */

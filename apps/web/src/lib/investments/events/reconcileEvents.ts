@@ -64,11 +64,11 @@ interface Change {
 }
 
 export function bridgeBalances(opening: BalancePoint, closing: BalancePoint, events: DbPortfolioEvent[]): BridgeRow[] {
-  const inPeriod = events.filter(({ source, occurredAt }) => {
-    if (occurredAt.length === 10) return occurredAt > opening.date && occurredAt <= closing.date
-    const time = Date.parse(occurredAt)
+  const inPeriod = (source: string, at: string) => {
+    if (at.length === 10) return at > opening.date && at <= closing.date
+    const time = Date.parse(at)
     return time > Date.parse(opening.timeOf(source)) && time <= Date.parse(closing.timeOf(source))
-  })
+  }
 
   // A broker that gives one overall balance has no segments to tell apart.
   const segmented = new Set([...opening.cash, ...closing.cash].filter((c) => c.segType).map((c) => c.source))
@@ -82,18 +82,24 @@ export function bridgeBalances(opening: BalancePoint, closing: BalancePoint, eve
     to.set(key, change)
   }
 
-  for (const event of inPeriod) {
-    const { id, source, currency, netAmount, securityKey, identifier, quantity, type } = event
+  for (const event of events) {
+    const { id, source, currency, occurredAt, securityKey, identifier, quantity, type } = event
+    const unitsMoved = inPeriod(source, occurredAt)
+    // Cash can be booked on a later day than the units, and on more than one day.
+    const moves = event.cashMoves?.filter(({ at }) => inPeriod(source, at))
+    const cashMoved = moves ? moves.length > 0 : unitsMoved
+    const netAmount = moves ? moves.reduce((sum, { amount }) => sum + amount, 0) : event.netAmount
     // The other record in question already counts this cash.
     const countedElsewhere = event.review?.some((r) => r.kind === 'possible_same_trade') ?? false
-    if (netAmount !== 0 && !(netAmount === undefined && countedElsewhere)) {
+    if (cashMoved && netAmount !== 0 && !(netAmount === undefined && countedElsewhere)) {
       const segment = segmented.has(source) ? event.accountId?.split(':')[1] : undefined
       // Crypto.com holds every currency but USD as units.
       if (source === 'cdc' && currency !== 'USD') add(units, unitKey(source, `CRYPTO:${currency}`), id, netAmount)
       else add(cash, cashKey(source, segment, currency), id, netAmount)
     }
-    if (securityKey && quantity !== undefined) add(units, unitKey(source, securityKey, identifier), id, quantity)
-    else if (securityKey && (type === 'BUY' || type === 'SELL' || type === 'CORPORATE_ACTION')) {
+    if (!unitsMoved || !securityKey) continue
+    if (quantity !== undefined) add(units, unitKey(source, securityKey, identifier), id, quantity)
+    else if (type === 'BUY' || type === 'SELL' || type === 'CORPORATE_ACTION') {
       add(units, unitKey(source, securityKey, identifier), id, undefined)
     }
   }

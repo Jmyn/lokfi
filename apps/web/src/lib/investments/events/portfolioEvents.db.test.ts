@@ -182,6 +182,14 @@ describe('corrections', () => {
     expect(await event('cash:tiger_fund_u')).toMatchObject(corrected)
   })
 
+  it('of an amount keep the day on which the cash was booked', async () => {
+    await sync(FILLS, [entry('1', 'Trade', -1000, { businessDate: '2026-06-11' })], 'full')
+    const trade = await event('trade:tiger_1')
+    expect(trade.cashMoves).toEqual([{ at: '2026-06-11', amount: -1000 }])
+    await saveCorrection(db, trade, { changes: { netAmount: -990 } })
+    expect((await event('trade:tiger_1')).cashMoves).toEqual([{ at: '2026-06-11', amount: -990 }])
+  })
+
   it('wait for the records when the broker is disconnected', async () => {
     await clearBrokerageSourceData(db, 'tiger')
     const { events, unusedOverrides } = await loadPortfolioEvents(db)

@@ -170,10 +170,14 @@ export function applyOverrides(
 
   const effective = events.map((event): EffectiveEvent => {
     const override = overrideOf.get(event.id)
+    const lastMove = [...(event.cashMoves ?? [])].sort((a, b) => a.at.localeCompare(b.at)).at(-1)
+    const amount = override?.changes.netAmount
     const review = event.review?.filter(({ kind }) => !override?.reviewed?.includes(kind))
     return {
       ...event,
       ...override?.changes,
+      // The user gives one amount, so it cannot be split over several days.
+      ...(lastMove && amount !== undefined ? { cashMoves: [{ at: lastMove.at, amount }] } : {}),
       review: review?.length ? review : undefined,
       override,
       original: event,

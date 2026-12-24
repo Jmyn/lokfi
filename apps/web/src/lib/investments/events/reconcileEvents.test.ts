@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { DbPortfolioEvent } from '../../db/portfolioHistory'
+import { normalizeEvents } from './normalizeEvents'
 import { type BalancePoint, bridgeBalances } from './reconcileEvents'
 
 const point = (
@@ -49,6 +50,68 @@ describe('bridgeBalances', () => {
     const sameDay = event('y', { occurredAt: '2026-06-09', netAmount: -7 })
     const rows = bridgeBalances(point('2026-06-09', 100), point('2026-06-12', 100), [before, sameDay])
     expect(row(rows, 'USD')).toMatchObject({ change: 0, status: 'matches' })
+  })
+
+  describe('with cash booked on another day than the trade', () => {
+    const fill = {
+      id: 'tiger_1',
+      source: 'tiger',
+      orderId: '1',
+      symbol: 'AAA',
+      action: 'BUY' as const,
+      quantity: 10,
+      price: 100,
+      currency: 'USD',
+      secType: 'STK' as const,
+      executedAt: '2026-06-10T15:00:00.000Z',
+    }
+    const booked = (id: string, businessDate: string, amount: number, classifiedType: 'TRADE' | 'FEE' = 'TRADE') => ({
+      id: `tiger_fund_${id}`,
+      source: 'tiger',
+      rawType: classifiedType,
+      classifiedType,
+      symbol: 'AAA',
+      amount,
+      currency: 'USD',
+      businessDate,
+      segType: 'SEC',
+    })
+    const eventsOf = (...fundDetails: ReturnType<typeof booked>[]) =>
+      normalizeEvents({ transactions: [fill], fundDetails, overrides: [] }).events
+    const before = point('2026-06-09', 5000)
+    const held = (date: string, cash: number) => point(date, cash, [['STK:AAA', 10]])
+
+    it('counts units on the trade day and cash on the booking day', () => {
+      const events = eventsOf(booked('1', '2026-06-11', -1000))
+      const tradeDay = bridgeBalances(before, held('2026-06-10', 5000), events)
+      expect(row(tradeDay, 'USD')).toMatchObject({ change: 0, status: 'matches', eventIds: [] })
+      expect(row(tradeDay, 'STK:AAA')).toMatchObject({ change: 10, status: 'matches' })
+      const nextDay = bridgeBalances(held('2026-06-10', 5000), held('2026-06-11', 4000), events)
+      expect(row(nextDay, 'USD')).toMatchObject({ change: -1000, status: 'matches', eventIds: ['trade:tiger_1'] })
+      expect(row(nextDay, 'STK:AAA')).toMatchObject({ change: 0, status: 'matches' })
+    })
+
+    it('keeps the day of every part of a split booking and its fee', () => {
+      const events = eventsOf(
+        booked('1', '2026-06-10', -300),
+        booked('2', '2026-06-11', -700),
+        booked('3', '2026-06-11', -2, 'FEE')
+      )
+      expect(events).toMatchObject([{ netAmount: -1002 }])
+      const tradeDay = bridgeBalances(before, held('2026-06-10', 4700), events)
+      expect(row(tradeDay, 'USD')).toMatchObject({ change: -300, status: 'matches' })
+      const nextDay = bridgeBalances(held('2026-06-10', 4700), held('2026-06-11', 3998), events)
+      expect(row(nextDay, 'USD')).toMatchObject({ change: -702, status: 'matches' })
+      const both = bridgeBalances(before, held('2026-06-11', 3998), events)
+      expect(row(both, 'USD')).toMatchObject({ change: -1002, status: 'matches', eventIds: ['trade:tiger_1'] })
+    })
+
+    it('uses the time of the fill for cash booked on the trade day', () => {
+      const events = eventsOf(booked('1', '2026-06-10', -1000))
+      const morning = { ...point('2026-06-10', 5000), timeOf: () => '2026-06-10T14:00:00.000Z' }
+      const rows = bridgeBalances(morning, held('2026-06-10', 4000), events)
+      expect(row(rows, 'USD')).toMatchObject({ change: -1000, status: 'matches' })
+    })
   })
 
   it('shows what is left over', () => {

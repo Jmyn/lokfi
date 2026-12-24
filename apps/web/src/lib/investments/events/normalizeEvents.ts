@@ -18,7 +18,7 @@ import { parseOcc, tradeDate } from '../exportPortfolioActivity'
 import { recordFinder, refId } from './eventRecords'
 
 /** Increase when the rules change, so stored events are rebuilt */
-export const EVENT_RULES_VERSION = 1
+export const EVENT_RULES_VERSION = 2
 
 export interface EventInput {
   transactions: BrokerageTransaction[]
@@ -233,6 +233,15 @@ function fillFacts(fill: BrokerageTransaction): FillFacts {
   }
 }
 
+/**
+ * The ledger says on which day cash was booked. An entry of the trade day has
+ * no time of its own, so it takes the more exact time of the fill.
+ */
+function cashMoves({ fill, dates }: FillFacts, booked: Array<{ date: string; amount: number }>) {
+  if (booked.every(({ date }) => dates.includes(date))) return undefined
+  return booked.map(({ date, amount }) => ({ at: dates.includes(date) ? fill.executedAt : date, amount }))
+}
+
 const dayGap = (facts: FillFacts, date: string) => Math.min(...facts.dates.map((d) => daysApart(d, date)))
 
 /** Distance between a ledger amount and the fill, with or without the commission in it */
@@ -395,15 +404,22 @@ function ledgerEvents(fills: BrokerageTransaction[], details: BrokerageFundDetai
           .sort()
           .at(-1),
         netAmount: amount,
+        cashMoves: cashMoves(
+          fact,
+          own.map((p) => ({ date: p.detail.businessDate.slice(0, 10), amount: p.detail.amount }))
+        ),
         amountSource: 'broker',
         fees: hasFeeInside ? commission : undefined,
       })
       draft.refs.push(...own.map((p) => cashRef(p.detail)))
     } else if (posting && gross !== undefined) {
       // Fees of a combined entry are separate entries of the ledger.
+      const date = posting.detail.businessDate.slice(0, 10)
+      const amount = tidy(-sign * gross)
       Object.assign(draft.event, {
-        settledOn: posting.detail.businessDate.slice(0, 10),
-        netAmount: tidy(-sign * gross),
+        settledOn: date,
+        netAmount: amount,
+        cashMoves: cashMoves(fact, [{ date, amount }]),
         amountSource: 'broker',
       })
       draft.refs.push(cashRef(posting.detail))
@@ -513,6 +529,9 @@ function attributeFees(drafts: Draft[], details: BrokerageFundDetail[], matched:
     const [{ event, refs }] = trades
     event.fees = tidy((event.fees ?? 0) - detail.amount)
     event.netAmount = tidy((event.netAmount ?? 0) + detail.amount)
+    const day = detail.businessDate.slice(0, 10)
+    const at = event.cashMoves?.some((move) => move.at === day) ? day : event.occurredAt
+    event.cashMoves?.push({ at, amount: detail.amount })
     refs.push(cashRef(detail))
     used.add(detail.id)
   }
