@@ -30,19 +30,30 @@ The cash ledger is the authority on cash, and the filled orders on units.
 4. A fill and an entry that are up to five days apart or differ in amount are a question for the user. Until it is answered, only the ledger entry counts as cash.
 5. A fill without an entry gets an estimated amount. It becomes a question once the ledger covers three more days.
 6. An assignment or exercise is paired with a share trade at the strike price within three days, if exactly one contract and trade fit.
-7. Conversion legs of one day are paired if the rates agree within 2%.
+7. An option trade at price 0 without a fee moves no cash. If a share trade within three days fits its strike and size exactly, it is an assignment or exercise. Otherwise it expired, if the contract was at its expiry.
+8. Conversion legs of one day are paired if the rates agree within 2%.
+
+Entry types without a mapping in the sync are recognised by their name: interest, rebates, fees, levies, duties and withdrawals. The stored record keeps the type `UNKNOWN`, so other tabs do not change.
 
 ## Crypto.com
 
-Fills carry their price and fee, so they are the authority. Journal entries of the same trade are evidence. USD is cash; every other currency is counted in units, and a fee paid in the traded token reduces the units.
+Fills carry their price and fee, so they are the authority. Journal entries of the same trade are evidence. USD is cash; every other currency is counted in units, and a fee paid in the traded token reduces the units. Soft staking and Supercharger rewards are income. A transfer from the app that the wallet history lists as well counts once.
+
+## Questions
+
+`groupQuestions` puts events with the same broker, type and question into one group. One answer covers the whole group: it is stored as one override per event with a shared `batchId`, in one transaction, and undone the same way.
 
 ## Balance check
 
 `bridgeBalances` compares opening balance plus events with the closing balance, for cash by source, segment and currency, and for units by source and security. Tolerances are 0.05 for cash and 0.000001 for units. Events with a time are compared with the moment the broker was read; ledger entries have only a date and are compared with the New York trading date. Units count at the time of the fill, and cash on the day the ledger booked it, separately for each entry. An entry of the trade day takes the time of the fill. A missing balance gives no result. A holding that is absent from a complete observation counts as zero.
 
+## Seen on a real account
+
+- Tiger's ledger does not name the account, so identical entries are a question.
+- Only some fee entries name the symbol of their trade. The others stay separate events.
+
 ## Not verified on a real account
 
-- The names Tiger uses for assignments, exercises, expiries and corporate actions. Unknown names become questions.
-- Whether Tiger names the account on each ledger entry. Without it, identical entries are a question.
+- The names Tiger uses for assignments, exercises, expiries and corporate actions. None were seen on the first real account. Unknown names become questions.
 - Whether Tiger's cash balance changes on the ledger's booking day, as the balance check assumes, or already at the trade.
-- Whether fee entries name the symbol of their trade. Without it, they stay separate events.
+- Whether option trades at price 0 are expiries and assignments, as rule 7 assumes.

@@ -7,7 +7,14 @@ import { type SyncMode, syncSource } from '../../brokerage/sync-runner'
 import { mergeLinkedAccountCopies } from '../../brokerage/tiger/tiger-adapter'
 import { buildBackupPayload, importBackupPayload, normalizeBackupForImport } from '../../db/backup'
 import { db } from '../../db/db'
-import { loadPortfolioEvents, refreshPortfolioEvents, removeCorrection, saveCorrection } from './portfolioEvents'
+import {
+  loadPortfolioEvents,
+  refreshPortfolioEvents,
+  removeCorrections,
+  saveCorrection,
+  saveCorrections,
+} from './portfolioEvents'
+import { groupQuestions } from './questionGroups'
 
 const fill = (id: string, extra: Partial<BrokerageTransaction> = {}): BrokerageTransaction => ({
   id: `tiger_${id}`,
@@ -157,7 +164,7 @@ describe('corrections', () => {
 
   it('answer the question and can be undone', async () => {
     expect(await event('cash:tiger_fund_u')).toMatchObject(corrected)
-    await removeCorrection(db, (await event('cash:tiger_fund_u')).override!)
+    await removeCorrections(db, [(await event('cash:tiger_fund_u')).override!])
     expect(await event('cash:tiger_fund_u')).toMatchObject({ type: 'UNKNOWN', review: [{ kind: 'unclassified' }] })
   })
 
@@ -210,11 +217,40 @@ describe('corrections', () => {
     expect(joined).toMatchObject({ quantity: 10, netAmount: -900, review: undefined })
     expect(await event('cash:tiger_fund_b')).toBeUndefined()
 
-    await removeCorrection(db, joined.override!)
+    await removeCorrections(db, [joined.override!])
     expect(await event('trade:tiger_2')).toMatchObject({ review: [{ kind: 'possible_same_trade' }] })
     expect(await event('cash:tiger_fund_b')).toMatchObject({ netAmount: -900 })
   })
 })
+
+it('settles many equal questions in one step and undoes them together', async () => {
+  const count = 300
+  const day = (i: number) => new Date(Date.UTC(1980, 0, 1) + i * 10 * 86_400_000).toISOString()
+  const fills = Array.from({ length: count }, (_, i) => fill(`m${i}`, { executedAt: day(i), quantity: 1 + (i % 7) }))
+  const entries = fills.map((f, i) =>
+    entry(`m${i}`, 'Trade', -(f.quantity * f.price + 50), { businessDate: f.executedAt.slice(0, 10) })
+  )
+  await sync(fills, entries)
+  const before = await eventTables()
+  const [group, ...rest] = groupQuestions((await loadPortfolioEvents(db)).events)
+  expect(rest).toEqual([])
+  expect(group.events).toHaveLength(count)
+
+  await saveCorrections(
+    db,
+    group.events.map((e) => ({ event: e, correction: { changes: {}, decision: 'same_trade' } }))
+  )
+  const { events } = await loadPortfolioEvents(db)
+  expect(events).toHaveLength(count)
+  expect(groupQuestions(events)).toEqual([])
+  expect(new Set(events.map((e) => e.override?.batchId)).size).toBe(1)
+
+  await removeCorrections(
+    db,
+    events.map((e) => e.override!)
+  )
+  expect(await eventTables()).toEqual(before)
+}, 30_000)
 
 it('builds events for a restored backup that has none', async () => {
   await loadSyntheticProfile(db)

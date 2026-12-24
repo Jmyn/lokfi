@@ -256,6 +256,24 @@ describe('cash entries that are not trades', () => {
     expect(cashOf(events)).toBe(310)
   })
 
+  it.each([
+    ['Consolidated Audit Trail Fee', -1, 'FEE'],
+    ['Transaction Levy', -1, 'FEE'],
+    ['Stamp Duty', -1, 'FEE'],
+    ['Custody Fee Gst', -1, 'FEE'],
+    ['Financing Tnterest', -1, 'INTEREST'],
+    ['Order Rebate', 1, 'REBATE'],
+    ['Withdraw', -1, 'WITHDRAWAL'],
+    ['Odd Transfer', 1, 'UNKNOWN'],
+  ])('knows what %s is from its name', (rawType, amount, type) => {
+    expect(run([], [entry('1', 'UNKNOWN', amount, { rawType })]).events).toMatchObject([{ type, netAmount: amount }])
+  })
+
+  it('joins a fee with a newer name to its trade', () => {
+    const fee = entry('2', 'UNKNOWN', -0.5, { rawType: 'Exchange Fee', symbol: 'AAA' })
+    expect(run([fill('1')], [bought('1', -1000), fee]).events).toMatchObject([{ netAmount: -1000.5, fees: 0.5 }])
+  })
+
   it('pairs both legs of each conversion', () => {
     const { events } = run(
       [],
@@ -321,6 +339,44 @@ describe('options', () => {
   })
 })
 
+describe('an option closed at price 0', () => {
+  const identifier = 'AAA   260619P00050000'
+  const close = fill('c', {
+    secType: 'OPT',
+    identifier,
+    quantity: 2,
+    price: 0,
+    commission: 0,
+    executedAt: '2026-06-19T21:00:00.000Z',
+  })
+  const later = entry('z', 'DIVIDEND', 1, { symbol: 'ZZZ', businessDate: '2026-07-30' })
+
+  it('expired, which needs no cash entry', () => {
+    expect(get(run([close], [later]).events, 'trade:tiger_c')).toEqual(
+      expect.objectContaining({ type: 'OPTION_EXPIRY', identifier, quantity: 2, netAmount: 0 })
+    )
+    expect(questions(run([close], [later]).events)).toEqual([])
+  })
+
+  it('was assigned if a share trade fits the strike and size exactly', () => {
+    const { events } = run([close], [bought('s', -10000, { businessDate: '2026-06-22' }), later])
+    const [option, shares] = [get(events, 'trade:tiger_c'), get(events, 'cash:tiger_fund_s')]
+    expect(option).toMatchObject({ type: 'OPTION_ASSIGNMENT', quantity: 2, netAmount: 0 })
+    expect(shares).toMatchObject({ securityKey: 'STK:AAA', quantity: 200, price: 50, netAmount: -10000 })
+    expect(shares?.groupId).toBe(option?.groupId)
+    expect(questions(events)).toEqual([])
+  })
+
+  it.each([
+    ['another amount', bought('s', -9900, { businessDate: '2026-06-22' })],
+    ['the other side', entry('s', 'TRADE', 10000, { symbol: 'AAA', action: 'SELL', businessDate: '2026-06-22' })],
+  ])('is not joined to a share trade with %s', (_case, shares) => {
+    const { events } = run([close], [shares, later])
+    expect(get(events, 'trade:tiger_c')?.type).toBe('OPTION_EXPIRY')
+    expect(get(events, 'cash:tiger_fund_s')).toMatchObject({ review: [{ kind: 'no_fill' }] })
+  })
+})
+
 describe('Crypto.com', () => {
   const at = '2026-06-10T03:00:00.000Z'
   const trade = fill('x', {
@@ -359,6 +415,46 @@ describe('Crypto.com', () => {
   it('takes a fee paid in the token from the units', () => {
     const { events } = run([trade], [journal('1', 'FEE', -5, { contractName: 'BTC', quantity: 0.0001, tradeId: 't1' })])
     expect(events).toMatchObject([{ quantity: 0.0999, netAmount: -5000, fees: 5 }])
+  })
+
+  it('recognises rewards in tokens and in dollars', () => {
+    const reward = { rawType: 'SOFT_STAKE_REWARD', quantity: 0.06 }
+    const { events } = run(
+      [],
+      [
+        journal('1', 'UNKNOWN', 0.06, { ...reward, symbol: 'ONE', contractName: 'ONE' }),
+        journal('2', 'UNKNOWN', 0.06, { ...reward, symbol: 'USD', contractName: 'USD' }),
+        journal('3', 'UNKNOWN', 5, { rawType: 'SUPERCHARGER_REWARD', quantity: 0.0001, contractName: 'BTC' }),
+      ]
+    )
+    expect(events.map((e) => [e.type, e.securityKey, e.quantity, e.netAmount, e.inKindValue])).toEqual([
+      // The amount repeats the number of units, so the value is not known
+      ['DIVIDEND', 'CRYPTO:ONE', 0.06, 0, undefined],
+      ['DIVIDEND', undefined, undefined, 0.06, undefined],
+      ['DIVIDEND', 'CRYPTO:BTC', 0.0001, 0, 5],
+    ])
+    expect(questions(events)).toEqual([])
+  })
+
+  it('counts a transfer from the app once when the wallet lists it too', () => {
+    const moved = (id: string, amount: number) =>
+      journal(id, 'UNKNOWN', amount, {
+        rawType: amount < 0 ? 'OFFCHAIN_WITHDRAWAL' : 'OFFCHAIN_DEPOSIT',
+        contractName: 'BTC',
+        quantity: Math.abs(amount),
+      })
+    const wallet = journal('dep_1', 'DEPOSIT_WITHDRAWAL', 0.5, {
+      rawType: 'DEPOSIT',
+      contractName: 'BTC',
+      quantity: 0.5,
+    })
+    const { events, links } = run([], [moved('1', 0.5), moved('2', 0.5), moved('3', -0.2), wallet])
+    expect(events.map((e) => [e.id, e.type, e.quantity])).toEqual([
+      ['cash:cdc_fund_dep_1', 'DEPOSIT', 0.5],
+      ['cash:cdc_fund_2', 'TRANSFER_IN', 0.5],
+      ['cash:cdc_fund_3', 'TRANSFER_OUT', -0.2],
+    ])
+    expect(links).toHaveLength(4)
   })
 
   it('records token transfers and rewards as units, without cash', () => {
