@@ -67,7 +67,9 @@ export function historyGaps(observations: DbPortfolioObservation[], now: Date): 
   const attempted = new Set(recorded.map(({ valuationDate }) => valuationDate))
   const closed = new Set(comparableCloses(dailyCloses(recorded)).map(({ date }) => date))
   const first = [...attempted].reduce((a, b) => (a < b ? a : b))
-  return tradingDaysBetween(addDays(first, -1), marketSession(now).date)
+  const session = marketSession(now)
+  const end = session.open ? session.date : addDays(session.date, 1)
+  return tradingDaysBetween(addDays(first, -1), end)
     .filter((date) => !closed.has(date))
     .map((date) => ({ date, reason: attempted.has(date) ? 'incomplete' : 'not_synced' }))
 }

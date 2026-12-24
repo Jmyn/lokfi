@@ -30,7 +30,7 @@ An observation is `complete` only when all of this holds. Otherwise it is `parti
 - The last sync of every connected broker succeeded in all parts.
 - All prices belong to the same trading date.
 - Every holding has a price, every balance is known, and exchange rates exist and are at most 7 days older than the trading date.
-- Every broker reported its own total, and Lokfi's total matches it within the tolerance in [portfolio-valuation.md](portfolio-valuation.md).
+- Every broker reported its own total (for Tiger, that includes the securities segment), and Lokfi's total matches it within the tolerance in [portfolio-valuation.md](portfolio-valuation.md).
 
 A sync in which neither holdings nor balances arrived records only the run.
 
@@ -42,11 +42,13 @@ Every observation is kept. For each date the chart uses:
 2. otherwise the last complete one from while the market was open
 3. otherwise a legacy total
 
-Trading days without a complete observation are gaps, for example because Lokfi was not open. They are listed by `historyGaps` and never filled in.
+Trading days without a complete observation are gaps, for example because Lokfi was not open. A day counts once its market has closed. They are listed by `historyGaps` and never filled in.
 
 ## Repeated capture
 
 The ID is made from the IDs of the sync runs. Capturing the same runs again adds nothing, while every new sync gives a new observation. All brokers synced together give one observation.
+
+Syncs run one after the other, for all brokers and across tabs, until their observation is stored. Otherwise a second sync could replace the holdings before the first is recorded. A browser without the Web Locks API only keeps this order within a tab.
 
 ## Legacy totals
 

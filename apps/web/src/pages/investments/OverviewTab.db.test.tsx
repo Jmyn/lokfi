@@ -26,7 +26,7 @@ const observed = (date: string, usd: number, extra: Partial<DbPortfolioObservati
 })
 
 beforeEach(async () => {
-  vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-23T23:00:00.000Z') })
+  vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-23T16:00:00.000Z') })
   await db.delete()
   await db.open()
 })

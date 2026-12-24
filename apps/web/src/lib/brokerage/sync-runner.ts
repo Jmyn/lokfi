@@ -129,10 +129,27 @@ class StagedSync implements SyncDatabase {
 
 /** Fetch one source, save the result and record an observation of the portfolio. */
 export async function syncSource(options: SyncSourceOptions): Promise<SourceSyncResult> {
-  const restoreRevision = await getBackupRestoreRevision(options.db)
-  const result = await syncOne(options)
-  if (hasNewValues(result)) await recordObservation(options.db, restoreRevision)
-  return result
+  return oneAtATime(async () => {
+    const restoreRevision = await getBackupRestoreRevision(options.db)
+    const result = await fetchAndSave(options)
+    if (hasNewValues(result)) await recordObservation(options.db, restoreRevision)
+    return result
+  })
+}
+
+let lastSync: Promise<unknown> = Promise.resolve()
+
+/**
+ * Run syncs one after the other, whatever their source and across tabs. An
+ * observation covers every source and is read back from the database, so no
+ * other sync may replace the data between saving and recording it.
+ */
+function oneAtATime<T>(sync: () => Promise<T>): Promise<T> {
+  if (navigator.locks) return navigator.locks.request('lokfi-sync', sync) as Promise<T>
+  // Without the Web Locks API, at least syncs in this tab take turns
+  const next = lastSync.then(sync)
+  lastSync = next.catch(() => {})
+  return next
 }
 
 /** Without new holdings or balances there is nothing new to record. */
@@ -148,12 +165,6 @@ async function recordObservation(db: LokfiDatabase, restoreRevision: string | nu
   } catch (error) {
     console.error('[sync-runner] Could not record a portfolio observation', error)
   }
-}
-
-/** Syncs of the same source run one at a time, across tabs. */
-async function syncOne(options: SyncSourceOptions): Promise<SourceSyncResult> {
-  const run = () => fetchAndSave(options)
-  return navigator.locks ? navigator.locks.request(`lokfi-sync-${options.provider.source}`, run) : run()
 }
 
 async function fetchAndSave({ db, provider, mode, onProgress }: SyncSourceOptions): Promise<SourceSyncResult> {
@@ -297,6 +308,14 @@ export async function syncAllSources(
   onProgress?: (progress: SyncProgress) => void,
   createProvider: typeof createBrokerageProvider = createBrokerageProvider
 ): Promise<AllSourcesSyncResult> {
+  return oneAtATime(() => fetchAndSaveAll(db, onProgress, createProvider))
+}
+
+async function fetchAndSaveAll(
+  db: LokfiDatabase,
+  onProgress: ((progress: SyncProgress) => void) | undefined,
+  createProvider: typeof createBrokerageProvider
+): Promise<AllSourcesSyncResult> {
   const credentials = new CredentialManager(new DexieCredentialStore(db))
   const result: AllSourcesSyncResult = { anyCredentials: false, synced: [], errors: [] }
   const restoreRevision = await getBackupRestoreRevision(db)
@@ -321,7 +340,7 @@ export async function syncAllSources(
     }
 
     try {
-      const outcome = await syncOne({ db, provider, mode: 'incremental', onProgress })
+      const outcome = await fetchAndSave({ db, provider, mode: 'incremental', onProgress })
       newValues ||= hasNewValues(outcome)
       const failure = describeSyncFailures(outcome)
       if (failure) result.errors.push(failure)

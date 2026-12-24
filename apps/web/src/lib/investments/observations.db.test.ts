@@ -194,6 +194,48 @@ describe('capturing after a sync', () => {
     expect(await db.portfolioObservationPositions.count()).toBe(1)
   })
 
+  it('records both of two overlapping syncs, even when the first waits for exchange rates', async () => {
+    let release = () => {}
+    const waiting = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const fetchRates = vi.fn(async () => {
+      if (fetchRates.mock.calls.length === 1) await waiting
+      return { ok: true, json: async () => rates }
+    })
+    vi.stubGlobal('fetch', fetchRates)
+
+    await new CredentialManager(new DexieCredentialStore(db)).store('tiger', { example: 'synthetic' })
+    const first = sync()
+    await vi.waitFor(() => expect(fetchRates).toHaveBeenCalled())
+    at('2026-12-22T22:10:00.000Z')
+    const second = syncAllSources(db, undefined, () =>
+      broker({
+        fetchPositions: async () => [stock(1100)],
+        fetchAccount: async () => [cash(500, { netLiquidation: 1600 })],
+      })
+    )
+    // Long enough for the second sync to finish if it did not wait
+    await new Promise((resolve) => realSetTimeout(resolve, 300))
+    release()
+    await Promise.all([first, second])
+
+    const recorded = await observations()
+    expect(recorded.map(({ status, nav }) => [status, nav.USD])).toEqual([
+      ['complete', 1500],
+      ['complete', 1600],
+    ])
+    expect(dailyCloses(recorded)[0].observation.nav.USD).toBe(1500)
+  })
+
+  it('lets the next sync run after one that failed', async () => {
+    const broken = { ...stock(1), id: undefined as unknown as string }
+    const failed = sync({ fetchPositions: async () => [broken] })
+    const next = sync()
+    await expect(failed).rejects.toThrow()
+    expect((await next).failures).toEqual([])
+  })
+
   it('does not record a profile that was restored meanwhile', async () => {
     await sync()
     const revision = await getBackupRestoreRevision(db)
@@ -252,6 +294,13 @@ describe('what counts as complete', () => {
       ['broker_mismatch'],
     ],
     ['the broker reports no total', { fetchAccount: async () => [cash(500)] }, ['no_broker_total']],
+    [
+      'the broker reports a total for futures but not for securities',
+      {
+        fetchAccount: async () => [cash(500), cash(100, { id: 'tiger_USD_C', segType: 'FUT', netLiquidation: 100 })],
+      },
+      ['no_broker_total'],
+    ],
     [
       'a cash balance is unknown',
       { fetchAccount: async () => [cash(undefined, { netLiquidation: 1000 })] },

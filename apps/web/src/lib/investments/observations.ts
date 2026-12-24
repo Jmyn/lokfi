@@ -116,8 +116,13 @@ export function buildObservation(input: ObservationInput): ObservationRecords | 
   }
   for (const { source, status } of sources) {
     if (status !== 'complete') continue // already explained by the failed sync
-    const reported = accounts.some((row) => row.source === source && Number.isFinite(row.netLiquidation))
-    if (!reported) issues.push({ kind: 'no_broker_total', source })
+    // Something missing also prevents the comparison, and is already listed
+    const explained = issues.some(
+      (issue) =>
+        issue.kind === 'missing_fx' ||
+        ((issue.kind === 'missing_mark' || issue.kind === 'missing_cash') && issue.source === source)
+    )
+    if (!explained && !valuations[0].comparedSources.includes(source)) issues.push({ kind: 'no_broker_total', source })
   }
 
   const syncRunIds = [...usedRuns.keys()].sort()
@@ -213,8 +218,8 @@ function withoutUnknown<T extends object>(row: T): T {
  * Record the portfolio as it is stored now. Call after a sync has been saved.
  *
  * Rates are loaded first, because a database transaction must not wait for the
- * network. Everything else is read and written in one transaction, so that a
- * sync finishing in another tab cannot mix two states.
+ * network. The caller holds the sync lock, so no other sync replaces the stored
+ * data meanwhile. Everything else is read and written in one transaction.
  */
 export async function captureObservation(
   db: LokfiDatabase,

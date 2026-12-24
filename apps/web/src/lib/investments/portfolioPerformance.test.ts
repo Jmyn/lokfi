@@ -163,6 +163,16 @@ describe('historyGaps', () => {
     ])
   })
 
+  it('includes a day as soon as its market has closed', () => {
+    const rows = [observed('2026-12-21')]
+    const datesAt = (now: string) => historyGaps(rows, new Date(now)).map(({ date }) => date)
+    expect(datesAt('2026-12-22T20:59:00.000Z')).toEqual([])
+    expect(datesAt('2026-12-22T22:00:00.000Z')).toEqual(['2026-12-22'])
+    // Before the open on Wednesday, then during that session
+    expect(datesAt('2026-12-23T12:00:00.000Z')).toEqual(['2026-12-22'])
+    expect(datesAt('2026-12-23T16:00:00.000Z')).toEqual(['2026-12-22'])
+  })
+
   it('reports nothing before the first observation', () => {
     expect(historyGaps([legacy('2026-12-01')], new Date('2026-12-28T16:00:00.000Z'))).toEqual([])
   })
