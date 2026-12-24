@@ -221,7 +221,11 @@ export const syntheticProfile = {
   portfolioBucketAssignments: [
     { securityKey: 'STK:AAA', bucketId: 'bucket_growth', createdAt: CREATED_AT, updatedAt: CREATED_AT },
   ],
-  portfolioSnapshots: [{ date: '2026-06-29', totalValue: 50000, currency: 'SGD' }],
+  portfolioSnapshots: [
+    { date: '2026-06-29', totalValue: 50000, currency: 'SGD' },
+    // As written since the valuation rules in portfolioValuation.ts
+    { date: '2026-06-30', totalValue: 50500, currency: 'SGD', valuationVersion: 2, coverage: 'incomplete' },
+  ],
   costBasisOverrides: [
     { securityKey: 'CRYPTO:BTC', unitCost: 37500, currency: 'USD', note: 'opening lot', updatedAt: CREATED_AT },
   ],
