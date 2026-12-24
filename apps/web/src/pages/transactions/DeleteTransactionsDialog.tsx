@@ -1,13 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
+import { getBackupRestoreRevision } from '../../lib/db/backup'
 import { type DbTransaction, db } from '../../lib/db/db'
 
 interface Props {
   transactions: DbTransaction[]
+  backupRevision: string | null
   onCancel: () => void
   onDeleted: () => void
 }
 
-export function DeleteTransactionsDialog({ transactions, onCancel, onDeleted }: Props) {
+export function DeleteTransactionsDialog({ transactions, backupRevision, onCancel, onDeleted }: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -22,7 +24,9 @@ export function DeleteTransactionsDialog({ transactions, onCancel, onDeleted }: 
     setSaving(true)
     try {
       const ids = transactions.map((txn) => txn.id)
-      const deleted = await db.transaction('rw', db.transactions, async () => {
+      const result = await db.transaction('rw', db.transactions, db.settings, async () => {
+        // A restore can replace the dataset with identical rows before this tab refreshes.
+        if ((await getBackupRestoreRevision(db)) !== backupRevision) return 'restored'
         // Another import can replace an ID with a row from a different source.
         const current = await db.transactions.bulkGet(ids)
         const unchanged = transactions.every((txn, i) => {
@@ -37,12 +41,13 @@ export function DeleteTransactionsDialog({ transactions, onCancel, onDeleted }: 
             row.manualCategory === txn.manualCategory
           )
         })
-        if (!unchanged) return false
+        if (!unchanged) return 'changed'
         await db.transactions.bulkDelete(ids)
-        return true
+        return 'deleted'
       })
-      if (!deleted) {
-        setError('The selection changed. Nothing was deleted. Cancel and review the transactions again.')
+      if (result !== 'deleted') {
+        const reason = result === 'restored' ? 'A backup was restored.' : 'The selection changed.'
+        setError(`${reason} Nothing was deleted. Cancel and review the transactions again.`)
         return
       }
     } catch {

@@ -26,10 +26,13 @@ type SuggestionState = {
 const PAGE_SIZE = 100
 
 export function TransactionsPage() {
-  const { transactionFilters: filters, setTransactionFilters: setFilters } = useAskLokfiWorkspace()
+  const { transactionFilters: filters, setTransactionFilters: setFilters, backupRevision } = useAskLokfiWorkspace()
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [bulkCategoryId, setBulkCategoryId] = useState('')
-  const [pendingDelete, setPendingDelete] = useState<DbTransaction[] | null>(null)
+  const [pendingDelete, setPendingDelete] = useState<{
+    transactions: DbTransaction[]
+    backupRevision: string | null
+  } | null>(null)
   const [suggestionState, setSuggestionState] = useState<SuggestionState | null>(null)
   const [customizeRule, setCustomizeRule] = useState<(SuggestionState & { suggestion: RuleSuggestion }) | null>(null)
   const [toast, setToast] = useState<string | null>(null)
@@ -345,7 +348,10 @@ export function TransactionsPage() {
             Clear
           </button>
           <button
-            onClick={() => setPendingDelete(selectedTransactions)}
+            disabled={backupRevision === undefined}
+            onClick={() => {
+              if (backupRevision !== undefined) setPendingDelete({ transactions: selectedTransactions, backupRevision })
+            }}
             className="ml-auto rounded-full border border-red-400 px-4 py-1.5 text-sm font-medium text-red-600 dark:text-red-400 hover:bg-red-500/10"
           >
             Delete selected
@@ -355,15 +361,16 @@ export function TransactionsPage() {
 
       {pendingDelete && (
         <DeleteTransactionsDialog
-          transactions={pendingDelete}
+          transactions={pendingDelete.transactions}
+          backupRevision={pendingDelete.backupRevision}
           onCancel={() => setPendingDelete(null)}
           onDeleted={() => {
-            const deletedIds = new Set(pendingDelete.map((txn) => txn.id))
+            const deletedIds = new Set(pendingDelete.transactions.map((txn) => txn.id))
             allTxnsRef.current = allTxnsRef.current.filter((txn) => !deletedIds.has(txn.id))
             setSelectedIds(new Set())
             setBulkCategoryId('')
             setPendingDelete(null)
-            showToast(`Deleted ${pendingDelete.length} transaction${pendingDelete.length === 1 ? '' : 's'}`)
+            showToast(`Deleted ${deletedIds.size} transaction${deletedIds.size === 1 ? '' : 's'}`)
           }}
         />
       )}

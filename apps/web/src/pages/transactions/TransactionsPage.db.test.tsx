@@ -2,6 +2,7 @@ import 'fake-indexeddb/auto'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
 import { beforeEach, expect, it, vi } from 'vitest'
+import { buildBackupPayload, importBackupPayload } from '../../lib/db/backup'
 import { db } from '../../lib/db/db'
 import { TransactionsPage } from './TransactionsPage'
 import { defaultFilters } from './filterTypes'
@@ -10,7 +11,8 @@ vi.mock('@tanstack/react-router', () => ({ Link: ({ children }: { children: Reac
 vi.mock('../ask/AskLokfiContext', () => ({
   useAskLokfiWorkspace: () => {
     const [transactionFilters, setTransactionFilters] = useState(defaultFilters)
-    return { transactionFilters, setTransactionFilters }
+    // Simulate a tab that has not yet received the restore notification.
+    return { transactionFilters, setTransactionFilters, backupRevision: null }
   },
 }))
 vi.mock('./AiSuggestions', () => ({
@@ -110,6 +112,21 @@ it('bulk categorisation skips a selected row deleted before the write', async ()
   } finally {
     write.mockRestore()
   }
+})
+
+it('rejects a pending deletion after restoring an identical backup in another tab', async () => {
+  const backup = await buildBackupPayload(db)
+  const { unmount } = render(<TransactionsPage />)
+  fireEvent.click(await screen.findByLabelText(/Select CAFE from ocbc-credit/))
+  fireEvent.click(screen.getByText('Delete selected'))
+  await act(async () => {
+    await importBackupPayload(db, backup)
+  })
+  fireEvent.click(screen.getByText('Delete permanently'))
+  expect(await screen.findByRole('alert')).toHaveTextContent(/backup was restored/i)
+  expect(screen.getByText('Delete permanently')).toBeDisabled()
+  unmount()
+  expect(await db.transactions.toArray()).toEqual(backup.transactions)
 })
 
 it('aborts the whole deletion if another import replaces a reviewed transaction', async () => {
