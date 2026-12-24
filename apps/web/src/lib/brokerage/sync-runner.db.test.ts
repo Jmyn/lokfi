@@ -288,6 +288,24 @@ describe('answers that are incomplete', () => {
       'no balance is given',
       () => ({ items: [{ currency: 'USD', segments: [{ category: 'S' }] }] }),
     ],
+    [
+      'Global',
+      'U1234567',
+      'only one of its currencies has a balance',
+      () => ({
+        items: [
+          { currency: 'USD', cashValue: 100 },
+          { currency: 'SGD', segments: [{ category: 'S' }] },
+        ],
+      }),
+    ],
+    ['Global', 'U1234567', 'a currency is malformed', () => ({ items: [{ currency: ' ', cashValue: 100 }] })],
+    [
+      'Global',
+      'U1234567',
+      'the overall and a segment balance are missing',
+      () => ({ items: [{ currency: 'USD', segments: [{ category: 'S', cashValue: 1 }, { category: 'C' }] }] }),
+    ],
   ])('keeps the cash of a %s Tiger account (%s) when %s', async (_type, id, _case, account) => {
     const before = await db.brokerageAccounts.toArray()
     const provider = tiger((method) => (method === 'positions' ? { items: [] } : account()), id)

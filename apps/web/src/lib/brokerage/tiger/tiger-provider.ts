@@ -61,13 +61,27 @@ function isReadableFundDetail(raw: TigerFundDetail | null): boolean {
   return !!raw?.id && !!raw.businessDate && Number.isFinite(raw.amount)
 }
 
+const isCurrency = (code: unknown): boolean => typeof code === 'string' && /^[A-Z]{3,5}$/.test(code)
+
+/** The overall cash must be there, or else the cash of every segment including securities */
+function isReadableAsset(raw: TigerAsset | null): raw is TigerAsset {
+  if (!raw || !isCurrency(raw.currency)) return false
+  const segments = raw.segments ?? []
+  if (!Array.isArray(segments) || !segments.every((segment) => !!segment?.category)) return false
+  if (Number.isFinite(raw.cashValue)) return true
+  return (
+    segments.some((segment) => segment.category === 'S') &&
+    segments.every((segment) => Number.isFinite(segment.cashValue))
+  )
+}
+
 /** Every segment must state its cash, and the securities segment must be there */
 function isReadablePrimeAsset(raw: TigerPrimeAsset | null): raw is TigerPrimeAsset {
   if (!Array.isArray(raw?.segments) || !raw.segments.some((segment) => segment?.category === 'S')) return false
   return raw.segments.every((segment) => {
-    if (!segment?.category) return false
+    if (!segment?.category || !isCurrency(segment.currency || 'USD')) return false
     const balances = segment.currencyAssets?.length ? segment.currencyAssets : [{ ...segment, currency: 'USD' }]
-    return balances.every((balance) => !!balance?.currency && Number.isFinite(balance.cashBalance))
+    return balances.every((balance) => isCurrency(balance?.currency) && Number.isFinite(balance.cashBalance))
   })
 }
 
@@ -393,15 +407,14 @@ export class TigerProvider implements BrokerageProvider {
       method: 'assets',
       bizContent: this.bizContent(),
     })
-    const accounts = (Array.isArray(response?.items) ? response.items : []).flatMap((item) => [
+    const items = response?.items
+    if (!Array.isArray(items) || items.length === 0 || !items.every(isReadableAsset)) {
+      throw new Error('Tiger returned incomplete account balances')
+    }
+    return items.flatMap((item) => [
       adaptAsset(item),
       ...(item.segments ?? []).map((segment) => adaptAssetSegment(segment, item.currency)),
     ])
-    // A single missing balance is stored as missing, because the overall and segment balances cover each other
-    if (!accounts.some((account) => Number.isFinite(account.cashBalance))) {
-      throw new Error('Tiger returned no account balances')
-    }
-    return accounts
   }
 
   /**

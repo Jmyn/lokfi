@@ -40,11 +40,15 @@ export function num(value: string | number | null | undefined): number {
   return Number.isFinite(n) ? n : 0
 }
 
+/** Whether a value is a number or a numeric string. `Number` alone would read blanks, `false` and `[]` as zero. */
+export function isNumeric(value: unknown): boolean {
+  if (typeof value === 'string') return value.trim() !== '' && Number.isFinite(Number(value))
+  return typeof value === 'number' && Number.isFinite(value)
+}
+
 /** Like `num`, but a missing or unreadable value stays undefined instead of becoming zero */
 function optionalNum(value: string | number | null | undefined): number | undefined {
-  if (value === null || value === undefined || value === '') return undefined
-  const n = Number(value)
-  return Number.isFinite(n) ? n : undefined
+  return isNumeric(value) ? Number(value) : undefined
 }
 
 /** Split an instrument pair like "BTC_USD" into base and quote */
