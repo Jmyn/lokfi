@@ -10,6 +10,7 @@ import { useAskLokfiWorkspace } from '../ask/AskLokfiContext'
 import { RuleEditorModal } from '../rules/RuleEditorModal'
 import { AiSuggestions } from './AiSuggestions'
 import { CategoryCombobox } from './CategoryCombobox'
+import { DeleteTransactionsDialog } from './DeleteTransactionsDialog'
 import { RuleSuggestionBar } from './RuleSuggestionBar'
 import { SourceTypeTabs } from './SourceTypeTabs'
 import { TransactionFilters } from './TransactionFilters'
@@ -25,9 +26,13 @@ type SuggestionState = {
 const PAGE_SIZE = 100
 
 export function TransactionsPage() {
-  const { transactionFilters: filters, setTransactionFilters: setFilters } = useAskLokfiWorkspace()
+  const { transactionFilters: filters, setTransactionFilters: setFilters, backupRevision } = useAskLokfiWorkspace()
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [bulkCategoryId, setBulkCategoryId] = useState('')
+  const [pendingDelete, setPendingDelete] = useState<{
+    transactions: DbTransaction[]
+    backupRevision: string | null
+  } | null>(null)
   const [suggestionState, setSuggestionState] = useState<SuggestionState | null>(null)
   const [customizeRule, setCustomizeRule] = useState<(SuggestionState & { suggestion: RuleSuggestion }) | null>(null)
   const [toast, setToast] = useState<string | null>(null)
@@ -129,13 +134,11 @@ export function TransactionsPage() {
   }
 
   async function handleBulkApply() {
-    if (!bulkCategoryId || selectedIds.size === 0) return
-    const ids = [...selectedIds]
-    const txns = await db.transactions.bulkGet(ids)
-    const updates = txns
-      .filter((t): t is NonNullable<typeof t> => t !== undefined)
-      .map((t) => ({ ...t, manualCategory: bulkCategoryId }))
-    await db.transactions.bulkPut(updates)
+    if (!bulkCategoryId || !selectedTransactions.length) return
+    // Update only surviving rows, even if another tab deleted one after selection.
+    await db.transactions.bulkUpdate(
+      selectedTransactions.map(({ id }) => ({ key: id, changes: { manualCategory: bulkCategoryId } }))
+    )
     setSelectedIds(new Set())
     setBulkCategoryId('')
   }
@@ -188,12 +191,14 @@ export function TransactionsPage() {
     setTimeout(() => setToast(null), 3500)
   }
 
-  const selectedBankCount = selectedIds.size
+  const selectedTransactions = rows.flatMap((row) =>
+    row.isBank && row.originalBank && selectedIds.has(row.id) ? [row.originalBank] : []
+  )
+  const selectedBankCount = selectedTransactions.length
 
-  // Empty state — no data at all in the selected source
-  if (!isLoading && hasAnyData === false) {
-    return (
-      <div className="flex items-center justify-center h-full">
+  const emptyState =
+    !isLoading && hasAnyData === false ? (
+      <div className="flex flex-1 items-center justify-center">
         <div className="text-center p-8 rounded-xl border max-w-sm" style={{ borderColor: 'var(--border)' }}>
           {filters.sourceType === 'brokerage' ? (
             <>
@@ -218,8 +223,7 @@ export function TransactionsPage() {
           )}
         </div>
       </div>
-    )
-  }
+    ) : null
 
   return (
     <div className="flex flex-col h-full">
@@ -269,39 +273,46 @@ export function TransactionsPage() {
         </div>
       </div>
 
-      <TransactionFilters filters={filters} onChange={setFilters} />
-      <AiSuggestions filters={filters} categories={categories ?? []}>
-        {(renderSuggestion, categoryHeaderAction, rowExits, onRowExit) => (
-          <div className="flex-1 overflow-auto">
-            {isLoading ? (
-              <div className="flex items-center justify-center h-40 text-gray-400 dark:text-gray-500 text-sm">
-                Loading…
+      {emptyState ?? (
+        <>
+          <TransactionFilters filters={filters} onChange={setFilters} />
+          <AiSuggestions filters={filters} categories={categories ?? []}>
+            {(renderSuggestion, categoryHeaderAction, rowExits, onRowExit) => (
+              <div className="flex-1 overflow-auto">
+                {isLoading ? (
+                  <div className="flex items-center justify-center h-40 text-gray-400 dark:text-gray-500 text-sm">
+                    Loading…
+                  </div>
+                ) : hasAnyData && total === 0 && hasFilters && !rowExits?.size ? (
+                  <div className="flex items-center justify-center h-40">
+                    <p className="text-gray-400 dark:text-gray-500 text-sm">No transactions match your filters.</p>
+                  </div>
+                ) : (
+                  <TransactionTable
+                    rows={rows}
+                    sourceType={filters.sourceType}
+                    selectedIds={selectedIds}
+                    onToggleSelect={handleToggleSelect}
+                    onToggleAll={handleToggleAll}
+                    onCategoryChanged={handleCategoryChanged}
+                    renderCategorySuggestion={renderSuggestion}
+                    categoryHeaderAction={categoryHeaderAction}
+                    rowExits={rowExits}
+                    onRowExit={onRowExit}
+                    pageOffset={visibleOffset}
+                    total={total}
+                    hasMore={hasMore}
+                    onLoadMore={() => {
+                      setSelectedIds(new Set())
+                      setPageOffset(visibleOffset + PAGE_SIZE)
+                    }}
+                  />
+                )}
               </div>
-            ) : hasAnyData && total === 0 && hasFilters && !rowExits?.size ? (
-              <div className="flex items-center justify-center h-40">
-                <p className="text-gray-400 dark:text-gray-500 text-sm">No transactions match your filters.</p>
-              </div>
-            ) : (
-              <TransactionTable
-                rows={rows}
-                sourceType={filters.sourceType}
-                selectedIds={selectedIds}
-                onToggleSelect={handleToggleSelect}
-                onToggleAll={handleToggleAll}
-                onCategoryChanged={handleCategoryChanged}
-                renderCategorySuggestion={renderSuggestion}
-                categoryHeaderAction={categoryHeaderAction}
-                rowExits={rowExits}
-                onRowExit={onRowExit}
-                pageOffset={visibleOffset}
-                total={total}
-                hasMore={hasMore}
-                onLoadMore={() => setPageOffset(visibleOffset + PAGE_SIZE)}
-              />
             )}
-          </div>
-        )}
-      </AiSuggestions>
+          </AiSuggestions>
+        </>
+      )}
 
       {/* Bottom bar: suggestion bar takes priority over bulk bar */}
       {suggestionState ? (
@@ -315,7 +326,7 @@ export function TransactionsPage() {
         />
       ) : selectedBankCount > 0 ? (
         <div
-          className="sticky bottom-0 flex items-center gap-3 px-5 py-3 border-t shadow-lg"
+          className="sticky bottom-0 flex flex-wrap items-center gap-3 px-5 py-3 border-t shadow-lg"
           style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg)' }}
         >
           <span className="text-sm text-gray-700 dark:text-gray-300 font-medium">
@@ -336,8 +347,33 @@ export function TransactionsPage() {
           >
             Clear
           </button>
+          <button
+            disabled={backupRevision === undefined}
+            onClick={() => {
+              if (backupRevision !== undefined) setPendingDelete({ transactions: selectedTransactions, backupRevision })
+            }}
+            className="ml-auto rounded-full border border-red-400 px-4 py-1.5 text-sm font-medium text-red-600 dark:text-red-400 hover:bg-red-500/10"
+          >
+            Delete selected
+          </button>
         </div>
       ) : null}
+
+      {pendingDelete && (
+        <DeleteTransactionsDialog
+          transactions={pendingDelete.transactions}
+          backupRevision={pendingDelete.backupRevision}
+          onCancel={() => setPendingDelete(null)}
+          onDeleted={() => {
+            const deletedIds = new Set(pendingDelete.transactions.map((txn) => txn.id))
+            allTxnsRef.current = allTxnsRef.current.filter((txn) => !deletedIds.has(txn.id))
+            setSelectedIds(new Set())
+            setBulkCategoryId('')
+            setPendingDelete(null)
+            showToast(`Deleted ${deletedIds.size} transaction${deletedIds.size === 1 ? '' : 's'}`)
+          }}
+        />
+      )}
 
       {/* Toast */}
       {toast && (

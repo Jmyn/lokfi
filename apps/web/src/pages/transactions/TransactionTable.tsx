@@ -164,6 +164,8 @@ export function TransactionTable({
             <th className="w-10 px-3 py-2.5 text-left">
               <input
                 type="checkbox"
+                aria-label="Select all bank transactions on this page"
+                disabled={!selectableIds.length}
                 checked={allSelected}
                 onChange={() => onToggleAll(selectableIds)}
                 className="rounded accent-amber-600"
@@ -237,6 +239,7 @@ export function TransactionTable({
                 <td className="px-3 py-2.5">
                   <input
                     type="checkbox"
+                    aria-label={`Select ${t.description} from ${t.source} on ${t.date}`}
                     checked={isSelected}
                     disabled={!t.isBank}
                     onChange={() => t.isBank && onToggleSelect(t.id)}
@@ -307,7 +310,9 @@ export function TransactionTable({
                   )}
                 </td>
                 <td className="px-3 py-2.5 text-gray-400 dark:text-gray-500 text-xs uppercase tracking-wide">
-                  {formatSource(t)}
+                  <span title={t.originalBank && `Imported ${new Date(t.originalBank.importedAt).toLocaleString()}`}>
+                    {formatSource(t)}
+                  </span>
                 </td>
                 <td className="px-3 py-2.5 text-gray-400 dark:text-gray-500 text-xs font-mono">
                   {t.isBank && t.originalBank ? t.originalBank.accountNo : '—'}
