@@ -86,12 +86,14 @@ function describe(
       const fee = (fill?.recordTable === 'brokerageTransactions' && fill.record.commission) || 0
       const expected = value === undefined ? undefined : sign * value
       const found = event.candidates.flatMap(cashFinding)
-      const total = found.reduce((sum, finding) => sum + (finding.amount ?? 0), 0)
+      const counted = found.reduce((sum, finding) => sum + (finding.amount ?? 0), 0)
+      const repeats = event.review?.find((review) => review.repeats)?.repeats
+      const total = counted + (repeats?.amount ?? 0)
       const missing = expected === undefined ? undefined : sign * (expected - total)
       const one = found.length === 1
       return {
         title: `Is this the cash from this ${side}?`,
-        explanation: `Your broker lists the trade and its cash separately. ${one ? 'This entry is' : 'These entries are'} for the same symbol at about the same time, but the amounts do not add up.`,
+        explanation: `Your broker lists the trade and its cash separately. ${one ? 'This entry is' : 'These entries are'} for the same symbol at about the same time, but the amounts do not add up.${repeats ? ' With the identical entries your broker also sent, they do.' : ''}`,
         findings: [
           {
             label: 'The trade',
@@ -102,20 +104,21 @@ function describe(
             record: fill,
           },
           ...found,
+          ...(repeats ? [{ label: 'Identical entry', amount: repeats.amount, currency: event.currency }] : []),
         ],
         missing,
         answers: [
           {
             label: 'Yes, same trade',
-            effect: `Counts one ${side} with ${format(total)}. Your totals stay as they are now.`,
+            effect: `Counts one ${side} with ${format(total)}. ${repeats?.added ? `This adds ${format(repeats.added)} that is not counted yet.` : 'Your totals stay as they are now.'}`,
             decision: 'same_trade',
           },
           {
             label: 'No, separate',
             effect:
               expected === undefined
-                ? `Keeps ${format(total)} and lists the trade without an amount.`
-                : `Keeps ${format(total)} and also counts about ${format(expected - fee)} for this trade.`,
+                ? `Keeps ${format(counted)} and lists the trade without an amount.`
+                : `Keeps ${format(counted)} and also counts about ${format(expected - fee)} for this trade, unless another entry may fit it.`,
             decision: 'separate',
           },
         ],

@@ -409,10 +409,7 @@ function ledgerEvents(fills: BrokerageTransaction[], details: BrokerageFundDetai
   for (const { fillId, cashIds } of decisions.sameTrade) {
     const fact = facts.find((f) => f.fill.id === fillId)
     const group = postings.filter((p) => openPostings.has(p) && !p.isRepeat && cashIds.includes(p.id))
-    if (!fact || !openFills.has(fact) || group.length === 0) continue
-    // The answer says which entries belong to the trade. Their repeats do too if they complete the amount.
-    const repeats = postings.filter((p) => openPostings.has(p) && p.isRepeat && cashIds.includes(p.detail.id))
-    match(fact, [...group, ...missingRepeats(fact, group, repeats)])
+    if (fact && openFills.has(fact) && group.length > 0) match(fact, group)
   }
 
   const isSeparate = (fact: FillFacts, posting: Posting) =>
@@ -505,11 +502,25 @@ function ledgerEvents(fills: BrokerageTransaction[], details: BrokerageFundDetai
       equal.forEach((other, i) => match(other, [entries[i]]))
   }
 
+  // The user's answer says which entries belong to a trade. Repeats of them that nothing else
+  // needed do too, if they complete the amount. The question previews this in the same way.
+  const repeatsFor = (fact: FillFacts, group: Posting[]) => {
+    const ids = new Set(group.map((p) => p.detail.id))
+    const free = [...openPostings].filter((p) => p.isRepeat && ids.has(p.detail.id))
+    return missingRepeats(fact, group, free)
+  }
+  const answered = new Set(decisions.sameTrade.map(({ fillId }) => fillId))
+  for (const fact of facts) {
+    const group = answered.has(fact.fill.id) ? matched.get(fact.fill.id) : undefined
+    if (group?.every((p) => !p.isRepeat)) match(fact, [...group, ...repeatsFor(fact, group)])
+  }
+
   // Trades tell whether identical entries are real: a fill needs them, or is complete without them.
-  // Only independent trades count, however many repeats one of them has.
+  // Only independent trades count, however many repeats one of them has. Trades that the user
+  // joined do not, so an answer never changes how other entries are counted.
   const evidence = (shows: (posting: Posting) => boolean) => {
     const found = [...matched].flatMap(([fillId, group]) =>
-      group.filter((p) => shows(p)).map((p) => ({ fillId, entryId: p.detail.id }))
+      answered.has(fillId) ? [] : group.filter((p) => shows(p)).map((p) => ({ fillId, entryId: p.detail.id }))
     )
     return Math.min(new Set(found.map((f) => f.fillId)).size, new Set(found.map((f) => f.entryId)).size)
   }
@@ -613,10 +624,17 @@ function ledgerEvents(fills: BrokerageTransaction[], details: BrokerageFundDetai
         .sort((a, b) => amountGap(fact, a.detail.amount) - amountGap(fact, b.detail.amount) || byId(a, b))[0]
       if (rival) {
         // Both would count the same cash, so only the ledger entry does until this is settled.
-        for (const part of [rival, ...otherParts(fact, rival)]) {
+        const parts = [rival, ...otherParts(fact, rival)]
+        const extra = repeatsFor(fact, parts)
+        const sum = (rows: Posting[]) => tidy(rows.reduce((total, p) => total + p.detail.amount, 0))
+        const isCounted = (p: Posting) => areReal || decisions.countAll.has(p.detail.id)
+        const repeats =
+          extra.length > 0 ? { amount: sum(extra), added: sum(extra.filter((p) => !isCounted(p))) } : undefined
+        parts.forEach((part, i) => {
           possibleFill.add(part)
-          flag(draft, { kind: 'possible_same_trade', record: cashRef(part.detail) })
-        }
+          const review: EventReview = { kind: 'possible_same_trade', record: cashRef(part.detail) }
+          flag(draft, i === 0 && repeats ? { ...review, repeats } : review)
+        })
         continue
       }
       const canEstimate = gross !== undefined

@@ -274,6 +274,37 @@ describe('a fill with several cash entries that do not add up', () => {
     expect(two.map((e) => e.review?.length ?? 0).sort()).toEqual([0, 0, 1, 1])
   })
 
+  it('does not decide how other entries count when the user joins trades', () => {
+    const [fills, entries, answers] = [1, 2, 3].reduce(
+      ([f, e, o], i) => {
+        const on = { symbol: `S${i}`, businessDate: '2026-06-13' }
+        const records = [
+          { recordTable: 'brokerageTransactions' as const, recordId: `tiger_${i}`, key: '' },
+          { recordTable: 'brokerageFundDetails' as const, recordId: `tiger_fund_${i}`, key: '' },
+        ]
+        return [
+          [...f, fill(`${i}`, { symbol: `S${i}` })],
+          [...e, bought(`${i}`, -500, { ...on, repeatIds: [`r${i}`] })],
+          [
+            ...o,
+            {
+              id: `o${i}`,
+              eventId: `trade:tiger_${i}`,
+              changes: {},
+              decision: 'same_trade' as const,
+              records,
+              createdAt: '2026-06-20T00:00:00.000Z',
+            },
+          ],
+        ]
+      },
+      [[], [], []] as [BrokerageTransaction[], BrokerageFundDetail[], DbPortfolioEventOverride[]]
+    )
+    const { events } = run(fills, [...entries, entry('fee', 'FEE', -1, { repeatIds: ['fee2'] })], answers)
+    expect(cashOf(events)).toBe(-3001)
+    expect(questions(events)).toEqual(['repeated_entry'])
+  })
+
   it('stays joined, and takes a repeat found later only if that completes the amount', () => {
     expect(joined()).toMatchObject([{ quantity: 10, netAmount: -700 }])
     expect(cashOf(joined({ repeatIds: ['tiger_fund_1b'] }))).toBe(-700)

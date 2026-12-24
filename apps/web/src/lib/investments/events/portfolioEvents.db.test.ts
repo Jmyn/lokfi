@@ -15,6 +15,7 @@ import {
   saveCorrections,
 } from './portfolioEvents'
 import { groupQuestions } from './questionGroups'
+import { questionsOf } from './reviewQuestions'
 
 const fill = (id: string, extra: Partial<BrokerageTransaction> = {}): BrokerageTransaction => ({
   id: `tiger_${id}`,
@@ -267,4 +268,24 @@ it('builds events for a restored backup that has none', async () => {
   expect(await db.portfolioEvents.count()).toBe(0)
   await refreshPortfolioEvents(db)
   expect(new Set((await loadPortfolioEvents(db)).events.map((e) => e.source))).toEqual(new Set(['tiger', 'cdc']))
+})
+
+it.each([
+  ['a late repeat', [entry('l', 'Trade', -500, { businessDate: '2026-06-13', repeatIds: ['tiger_fund_l2'] })], -500],
+  ['no repeat', [entry('l', 'Trade', -500)], 0],
+])('says before an answer how the totals change, with %s', async (_case, entries, added) => {
+  await sync(FILLS, entries)
+  const total = async () =>
+    (await loadPortfolioEvents(db)).events.reduce((sum, { netAmount }) => sum + (netAmount ?? 0), 0)
+  const question = await event('trade:tiger_1')
+  const [{ answers, missing }] = questionsOf(question, [], (amount) => `<${amount}>`)
+  expect(answers[0].effect).toBe(
+    added
+      ? 'Counts one purchase with <-1000>. This adds <-500> that is not counted yet.'
+      : 'Counts one purchase with <-500>. Your totals stay as they are now.'
+  )
+  expect(missing).toBeCloseTo(added ? 0 : 500)
+  const before = await total()
+  await saveCorrection(db, question, { changes: {}, decision: 'same_trade' })
+  expect((await total()) - before).toBe(added)
 })

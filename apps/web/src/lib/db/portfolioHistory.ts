@@ -102,6 +102,11 @@ export interface EventReview {
   kind: EventReviewKind
   /** The other record in question, for `possible_same_trade` */
   record?: RecordRef
+  /**
+   * For `possible_same_trade`: identical entries that complete the amount and
+   * would join the trade as well. `added` is the part that is not counted yet.
+   */
+  repeats?: { amount: number; added: number }
 }
 
 export interface RecordRef {

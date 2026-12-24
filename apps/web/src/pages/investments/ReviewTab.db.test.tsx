@@ -139,7 +139,9 @@ it('explains a trade whose cash does not add up, and joins it on request', async
     ['Cash not found', '300.00 USD'],
   ])
   expect(card.textContent).toContain('Counts one sale with 700.00 USD. Your totals stay as they are now.')
-  expect(card.textContent).toContain('Keeps 700.00 USD and also counts about 998.00 USD for this trade.')
+  expect(card.textContent).toContain(
+    'Keeps 700.00 USD and also counts about 998.00 USD for this trade, unless another entry may fit it.'
+  )
 
   const total = async () =>
     (await loadPortfolioEvents(db)).events.reduce((sum, event) => sum + (event.netAmount ?? 0), 0)
