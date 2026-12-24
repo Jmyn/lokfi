@@ -27,7 +27,7 @@ Test file pattern: `*.test.ts`. Run single package: `pnpm --filter <pkg> test`.
 - **Data**: 
   - Dexie.js (IndexedDB) — not localStorage 
   - `manualCategory` on transactions overrides rule engine; never auto-updated by rules
-  - ensure database schema changes are compatible with importing and exporting backups
+  - ensure database schema changes are compatible with importing and exporting backups (steps in `apps/web/src/lib/db/README.md`)
 - **PDF parsing**: runs in a Web Worker via `pdfjs-dist`. Worker path set with `new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url)`.
 - **Parser auto-detection**: `detectParser(text)` in `parser-core` tries each bank's `detect()` in order, returns first match.
 - **Rule engine**: Manual Override → General Rules (ascending priority) → Uncategorized. No hash-pinned rules.

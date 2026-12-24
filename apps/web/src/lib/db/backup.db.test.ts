@@ -1,7 +1,13 @@
 import 'fake-indexeddb/auto'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { BACKED_UP_TABLES, dumpTables, loadSyntheticProfile, syntheticProfile } from '../../test/syntheticProfile'
-import { buildBackupPayload, importBackupPayload, normalizeBackupForImport, validateBackupShape } from './backup'
+import {
+  NOT_BACKED_UP,
+  buildBackupPayload,
+  importBackupPayload,
+  normalizeBackupForImport,
+  validateBackupShape,
+} from './backup'
 import { db } from './db'
 
 /** Tables each backup version introduced, on top of the versions before it */
@@ -19,6 +25,15 @@ const TABLES_ADDED: Record<number, string[]> = {
   4: ['portfolioBuckets', 'portfolioBucketAssignments'],
   5: ['portfolioSnapshots'],
   6: ['costBasisOverrides'],
+  7: [
+    'brokerageSyncRuns',
+    'portfolioEvents',
+    'portfolioEventLinks',
+    'portfolioEventOverrides',
+    'portfolioObservations',
+    'portfolioObservationPositions',
+    'portfolioObservationCash',
+  ],
 }
 
 function backupOfVersion(version: number) {
@@ -65,16 +80,21 @@ describe('backup and restore against a real database', () => {
     expect({ ...second, exportedAt: null }).toEqual({ ...first, exportedAt: null })
   })
 
+  it('covers every table that is not left out on purpose', () => {
+    const tables = db.tables.map((table) => table.name).filter((name) => !NOT_BACKED_UP.includes(name))
+    expect([...BACKED_UP_TABLES].sort()).toEqual(tables.sort())
+  })
+
   it('replaces what was there before instead of merging', async () => {
     await db.transactions.add({
       ...(syntheticRows('transactions')[0] as never as Parameters<typeof db.transactions.add>[0]),
       id: 'only-in-old-profile',
     })
-    await restore(backupOfVersion(6).file)
+    await restore(backupOfVersion(7).file)
     expect(await db.transactions.get('only-in-old-profile')).toBeUndefined()
   })
 
-  it.each([1, 2, 3, 4, 5, 6])('imports a version %i backup', async (version) => {
+  it.each([1, 2, 3, 4, 5, 6, 7])('imports a version %i backup', async (version) => {
     await loadSyntheticProfile(db)
     const { names, file } = backupOfVersion(version)
     await restore(file)
@@ -94,11 +114,14 @@ describe('backup and restore against a real database', () => {
   it('leaves the current profile untouched when an import fails part-way', async () => {
     await loadSyntheticProfile(db)
     const before = await dumpTables(db)
-    const { file } = backupOfVersion(6)
+    const { file } = backupOfVersion(7)
     // A repeated primary key in the last table fails after all others are written.
     const broken = {
       ...file,
-      costBasisOverrides: [...syntheticRows('costBasisOverrides'), ...syntheticRows('costBasisOverrides')],
+      portfolioObservationCash: [
+        ...syntheticRows('portfolioObservationCash'),
+        ...syntheticRows('portfolioObservationCash'),
+      ],
     }
 
     await expect(restore(broken)).rejects.toThrow()

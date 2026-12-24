@@ -48,7 +48,9 @@ To back up your data:
 2. Use the **Export** option to download your data as JSON
 3. Store the file somewhere safe
 
-To restore, use the **Import** option on the same page.
+To restore, use the **Import** option on the same page. A backup from an older version of Lokfi can be imported into a newer one, but not the other way round.
+
+When an update changes the local database, Lokfi asks before it opens your data and offers a backup. Keep that file if you may want to go back to the older version.
 
 ## Brokerage API Security
 

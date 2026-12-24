@@ -221,9 +221,73 @@ export const syntheticProfile = {
   portfolioBucketAssignments: [
     { securityKey: 'STK:AAA', bucketId: 'bucket_growth', createdAt: CREATED_AT, updatedAt: CREATED_AT },
   ],
-  portfolioSnapshots: [{ date: '2026-06-29', totalValue: 50000, currency: 'SGD' }],
+  portfolioSnapshots: [
+    { date: '2026-06-29', totalValue: 50000, currency: 'SGD' },
+    // As written since the valuation rules in portfolioValuation.ts
+    { date: '2026-06-30', totalValue: 50500, currency: 'SGD', valuationVersion: 2, coverage: 'incomplete' },
+  ],
   costBasisOverrides: [
     { securityKey: 'CRYPTO:BTC', unitCost: 37500, currency: 'USD', note: 'opening lot', updatedAt: CREATED_AT },
+  ],
+  brokerageSyncRuns: [
+    {
+      id: 'run-1',
+      source: 'tiger',
+      mode: 'incremental',
+      startedAt: '2026-06-30T09:59:00.000Z',
+      finishedAt: FETCHED_AT,
+      status: 'partial',
+      failedCategories: ['account'],
+    },
+  ],
+  portfolioEvents: [
+    {
+      id: 'event-1',
+      source: 'tiger',
+      type: 'SELL',
+      occurredAt: '2026-06-10T15:00:00.000Z',
+      settledOn: '2026-06-11',
+      securityKey: 'STK:AAA',
+      quantity: -40,
+      price: 130,
+      currency: 'USD',
+      netAmount: 5199,
+      fees: 1,
+    },
+  ],
+  portfolioEventLinks: [{ eventId: 'event-1', recordTable: 'brokerageTransactions', recordId: 'tiger_2' }],
+  portfolioEventOverrides: [
+    { id: 'override-1', eventId: 'event-1', changes: { fees: 2 }, note: 'example', createdAt: FETCHED_AT },
+  ],
+  portfolioObservations: [
+    {
+      id: 'observation-1',
+      capturedAt: FETCHED_AT,
+      valuationDate: '2026-06-29',
+      status: 'complete',
+      provisional: false,
+      syncRunIds: ['run-1'],
+      nav: { USD: 8700, SGD: 11310 },
+      fx: { base: 'USD', date: '2026-06-29', rates: { USD: 1, SGD: 1.3 } },
+    },
+  ],
+  portfolioObservationPositions: [
+    {
+      observationId: 'observation-1',
+      positionId: 'AAA_STK_tiger',
+      source: 'tiger',
+      securityKey: 'STK:AAA',
+      currency: 'USD',
+      quantity: 60,
+      price: 120,
+      marketValue: 7200,
+      bucketId: 'bucket_growth',
+    },
+  ],
+  portfolioObservationCash: [
+    { observationId: 'observation-1', accountId: 'tiger_USD', source: 'tiger', currency: 'USD', balance: 1500 },
+    // A balance the broker did not report stays absent; it is not zero.
+    { observationId: 'observation-1', accountId: 'tiger_HKD', source: 'tiger', currency: 'HKD' },
   ],
 }
 
