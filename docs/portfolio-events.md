@@ -25,13 +25,14 @@ An event ID comes from its main record: `trade:<record ID>` for a fill, `cash:<r
 The cash ledger is the authority on cash, and the filled orders on units.
 
 1. A fill matches a ledger trade with the same symbol, side and currency, at most one day apart, whose amount agrees with quantity x price x multiplier, with or without the commission. Amount and date alone never match.
-2. Several entries can add up to one fill, and one entry to several fills.
+2. Several entries can add up to one fill, and one entry to several fills. An option combination is matched with the entries of its legs, bought and sold, which add up to its net price. Its units are left out of the balance check, because the record does not name the legs.
 3. The commission in a fill is never added to a ledger amount. If the ledger amount already contains it, it is reported as `fees`. Fee entries of the same symbol and day join the trade when only one trade fits; otherwise they stay separate events.
-4. A fill and an entry that are up to five days apart or differ in amount are a question for the user. Until it is answered, only the ledger entry counts as cash.
+4. An entry with the right amount that is two to five days apart matches too, if no other fill or entry could take its place. Otherwise, a fill and an entry that are up to five days apart are a question for the user. Until it is answered, only the ledger entry counts as cash.
 5. A fill without an entry gets an estimated amount. It becomes a question once the ledger covers three more days.
 6. An assignment or exercise is paired with a share trade at the strike price within three days, if exactly one contract and trade fit.
 7. An option trade at price 0 without a fee moves no cash. If one share trade in the same currency within three days fits its strike and size exactly, it is an assignment or exercise. If several fit, or the trade also fits another option, it is a question. If none fits, it expired, provided the contract was at its expiry.
-8. Conversion legs of one day are paired if the rates agree within 2%.
+8. Conversion legs of one day are paired if the rates agree within 2%. With more than two currencies they are paired if only one combination has plausible rates. The rough rates for that check are fixed in the code and never shown.
+9. Tiger can send identical entries, which are stored once with `repeatIds`. If the amount of a fill needs the repeats, they are real. If at least three separate trades show this and none shows the opposite, all repeats count. If at least three trades are complete without them and none needs them, they are copies. Otherwise each is a question. An earlier answer of the user always wins: repeats of an entry counted once are not used for any match.
 
 Entry types without a mapping in the sync are recognised by their name: interest, rebates, fees, levies, duties and withdrawals. The stored record keeps the type `UNKNOWN`, so other tabs do not change.
 
@@ -49,11 +50,11 @@ Fills carry their price and fee, so they are the authority. Journal entries of t
 
 ## Seen on a real account
 
-- Tiger's ledger does not name the account, so identical entries are a question.
+- Tiger's ledger does not name the account, so identical entries are judged by rule 9.
+- Option trades without a cash entry have price 0, as rule 7 assumes.
 - Only some fee entries name the symbol of their trade. The others stay separate events.
 
 ## Not verified on a real account
 
 - The names Tiger uses for assignments, exercises, expiries and corporate actions. None were seen on the first real account. Unknown names become questions.
 - Whether Tiger's cash balance changes on the ledger's booking day, as the balance check assumes, or already at the trade.
-- Whether option trades at price 0 are expiries and assignments, as rule 7 assumes.
