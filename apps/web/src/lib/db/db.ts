@@ -24,6 +24,7 @@ import type {
   DbPortfolioObservationPosition,
 } from './portfolioHistory'
 import { type DbCategory, defaultCategories } from './seedCategories'
+import type { DbStrategy, DbStrategyEntry, DbStrategyOutsideBalance } from './strategyRecords'
 
 export interface DbTransaction {
   id: string // UUID (same as hash)
@@ -136,6 +137,11 @@ export class LokfiDatabase extends Dexie {
   portfolioObservationPositions!: Table<DbPortfolioObservationPosition>
   portfolioObservationCash!: Table<DbPortfolioObservationCash>
 
+  // Strategies (v13)
+  strategies!: Table<DbStrategy>
+  strategyEntries!: Table<DbStrategyEntry>
+  strategyOutsideBalances!: Table<DbStrategyOutsideBalance>
+
   constructor() {
     super('lokfi')
 
@@ -241,6 +247,13 @@ export class LokfiDatabase extends Dexie {
       portfolioObservations: 'id, capturedAt, valuationDate, status',
       portfolioObservationPositions: '[observationId+positionId], observationId, securityKey',
       portfolioObservationCash: '[observationId+accountId], observationId',
+    })
+
+    // v13 schema (adds strategies). Only adds tables, like version 12.
+    this.version(13).stores({
+      strategies: 'id',
+      strategyEntries: 'id, groupId, date',
+      strategyOutsideBalances: 'id, strategyId',
     })
 
     // Seed default categories and portfolio buckets on initial DB creation

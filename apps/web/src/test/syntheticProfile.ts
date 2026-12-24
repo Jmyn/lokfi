@@ -300,6 +300,55 @@ export const syntheticProfile = {
     // A balance the broker did not report stays absent; it is not zero.
     { observationId: 'observation-1', accountId: 'tiger_HKD', source: 'tiger', currency: 'HKD' },
   ],
+  strategies: [
+    { id: 'strategy-1', name: 'Example reserve', note: 'example', createdAt: CREATED_AT, updatedAt: CREATED_AT },
+    { id: 'strategy-2', name: 'Former plan', createdAt: CREATED_AT, updatedAt: FETCHED_AT, closedOn: '2026-06-30' },
+  ],
+  strategyEntries: [
+    {
+      id: 'entry-1',
+      groupId: 'group-1',
+      seq: 0,
+      kind: 'move',
+      date: '2026-06-30',
+      asset: { kind: 'holding', source: 'tiger', securityKey: 'STK:AAA' },
+      measure: 'units',
+      currency: 'USD',
+      quantity: 25,
+      to: { strategyId: 'strategy-1' },
+      value: { amount: 3000, currency: 'USD' },
+      createdAt: FETCHED_AT,
+      updatedAt: FETCHED_AT,
+    },
+    {
+      id: 'entry-2',
+      groupId: 'group-2',
+      seq: 0,
+      kind: 'move',
+      date: '2026-06-30',
+      asset: { kind: 'cash', source: 'tiger', currency: 'USD' },
+      measure: 'amount',
+      currency: 'USD',
+      quantity: 400,
+      to: { strategyId: 'strategy-1', holds: ['protected'] },
+      createdAt: FETCHED_AT,
+      updatedAt: FETCHED_AT,
+      deletedAt: FETCHED_AT,
+    },
+  ],
+  strategyOutsideBalances: [
+    {
+      id: 'outside-1',
+      accountId: 'outside-account-1',
+      strategyId: 'strategy-1',
+      name: 'Example savings',
+      currency: 'SGD',
+      amount: 800,
+      asOf: '2026-06-30',
+      createdAt: FETCHED_AT,
+      updatedAt: FETCHED_AT,
+    },
+  ],
 }
 
 function fundDetail(

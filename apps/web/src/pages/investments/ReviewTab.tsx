@@ -11,26 +11,7 @@ import {
   saveCorrection,
 } from '../../lib/investments/events/portfolioEvents'
 import { type BridgeRow, type BridgeStatus, checkBalances } from '../../lib/investments/events/reconcileEvents'
-
-const TYPE_LABELS: Record<PortfolioEventType, string> = {
-  BUY: 'Buy',
-  SELL: 'Sell',
-  DIVIDEND: 'Dividend',
-  DIVIDEND_TAX: 'Dividend tax',
-  INTEREST: 'Interest',
-  FEE: 'Fee',
-  REBATE: 'Rebate',
-  DEPOSIT: 'Deposit',
-  WITHDRAWAL: 'Withdrawal',
-  TRANSFER_IN: 'Transfer in',
-  TRANSFER_OUT: 'Transfer out',
-  CURRENCY_EXCHANGE: 'Currency exchange',
-  CORPORATE_ACTION: 'Corporate action',
-  OPTION_ASSIGNMENT: 'Option assignment',
-  OPTION_EXERCISE: 'Option exercise',
-  OPTION_EXPIRY: 'Option expiry',
-  UNKNOWN: 'Not classified',
-}
+import { SOURCE_NAMES, TYPE_LABELS, border, buttonClass, inputClass, money, muted, number } from './investmentUi'
 
 const QUESTIONS: Record<EventReviewKind, string> = {
   unclassified: 'Lokfi does not know this kind of entry. Choose what it is.',
@@ -44,20 +25,7 @@ const QUESTIONS: Record<EventReviewKind, string> = {
     'Your broker sent identical entries. They could be real repeats or copies for a linked account, so they are counted once.',
 }
 
-const SOURCE_NAMES: Record<string, string> = { tiger: 'Tiger', cdc: 'Crypto.com' }
 const PAGE_SIZE = 50
-
-const number = (value: number, digits = 8) => value.toLocaleString('en-US', { maximumFractionDigits: digits })
-const money = (value: number | undefined, currency: string) =>
-  value === undefined
-    ? 'Unknown'
-    : `${value < 0 ? '−' : ''}${Math.abs(value).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}`
-
-const buttonClass =
-  'text-sm px-3 py-1.5 rounded-full border transition-colors hover:border-amber-500 disabled:opacity-50 disabled:cursor-not-allowed'
-const inputClass = 'text-sm px-2 py-1.5 rounded border bg-transparent w-full'
-const border = { borderColor: 'var(--border)' }
-const muted = 'text-gray-500 dark:text-gray-400'
 
 export function ReviewTab({ portfolio }: { portfolio: PortfolioEvents | undefined }) {
   if (!portfolio) return null

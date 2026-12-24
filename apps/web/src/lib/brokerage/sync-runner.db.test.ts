@@ -131,6 +131,9 @@ const OWN_DATA = [
   'portfolioObservations',
   'portfolioObservationPositions',
   'portfolioObservationCash',
+  'strategies',
+  'strategyEntries',
+  'strategyOutsideBalances',
 ] as const
 
 async function pick(names: readonly string[]) {

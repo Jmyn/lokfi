@@ -2,6 +2,7 @@ import type Dexie from 'dexie'
 import { convertDailyTotals } from '../investments/legacyTotals'
 import { createDefaultPortfolioBuckets } from '../investments/portfolioBuckets'
 import type { LokfiDatabase } from './db'
+import type { DbStrategyEntry } from './strategyRecords'
 
 /**
  * The tables each backup version added. Every version also contains all
@@ -34,12 +35,13 @@ const TABLES_ADDED_IN = {
     'portfolioObservationPositions',
     'portfolioObservationCash',
   ],
+  8: ['strategies', 'strategyEntries', 'strategyOutsideBalances'],
 } as const
 
 export type BackupVersion = keyof typeof TABLES_ADDED_IN
 type BackupTable = (typeof TABLES_ADDED_IN)[BackupVersion][number]
 
-export const BACKUP_VERSION = 7 satisfies BackupVersion
+export const BACKUP_VERSION = 8 satisfies BackupVersion
 
 /** Tables left out of backups on purpose: device settings, and rates that can be downloaded again */
 export const NOT_BACKED_UP = ['settings', 'fxRates']
@@ -109,6 +111,8 @@ export function buildImportSummary(data: LokfiBackup): string {
     `• ${data.portfolioEvents.length} portfolio event(s)\n` +
     `• ${data.portfolioEventOverrides.length} event correction(s)\n` +
     `• ${data.portfolioObservations.length} portfolio observation(s)\n` +
+    `• ${data.strategies.length} strateg(ies)\n` +
+    `• ${data.strategyEntries.filter((entry) => !(entry as DbStrategyEntry).deletedAt).length} strategy entr(ies)\n` +
     `Current data will be overwritten. Are you sure?`
   )
 }

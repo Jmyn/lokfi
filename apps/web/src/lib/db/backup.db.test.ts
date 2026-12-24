@@ -34,6 +34,7 @@ const TABLES_ADDED: Record<number, string[]> = {
     'portfolioObservationPositions',
     'portfolioObservationCash',
   ],
+  8: ['strategies', 'strategyEntries', 'strategyOutsideBalances'],
 }
 
 function backupOfVersion(version: number) {
@@ -90,11 +91,11 @@ describe('backup and restore against a real database', () => {
       ...(syntheticRows('transactions')[0] as never as Parameters<typeof db.transactions.add>[0]),
       id: 'only-in-old-profile',
     })
-    await restore(backupOfVersion(7).file)
+    await restore(backupOfVersion(8).file)
     expect(await db.transactions.get('only-in-old-profile')).toBeUndefined()
   })
 
-  it.each([1, 2, 3, 4, 5, 6, 7])('imports a version %i backup', async (version) => {
+  it.each([1, 2, 3, 4, 5, 6, 7, 8])('imports a version %i backup', async (version) => {
     await loadSyntheticProfile(db)
     const { names, file } = backupOfVersion(version)
     await restore(file)
@@ -118,13 +119,13 @@ describe('backup and restore against a real database', () => {
   it('leaves the current profile untouched when an import fails part-way', async () => {
     await loadSyntheticProfile(db)
     const before = await dumpTables(db)
-    const { file } = backupOfVersion(7)
+    const { file } = backupOfVersion(8)
     // A repeated primary key in the last table fails after all others are written.
     const broken = {
       ...file,
-      portfolioObservationCash: [
-        ...syntheticRows('portfolioObservationCash'),
-        ...syntheticRows('portfolioObservationCash'),
+      strategyOutsideBalances: [
+        ...syntheticRows('strategyOutsideBalances'),
+        ...syntheticRows('strategyOutsideBalances'),
       ],
     }
 

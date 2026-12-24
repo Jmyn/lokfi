@@ -28,6 +28,18 @@ const V11_SCHEMA = {
   costBasisOverrides: 'securityKey',
 }
 
+/** The tables version 12 added, as released. Do not update it with the app. */
+const V12_SCHEMA = {
+  ...V11_SCHEMA,
+  brokerageSyncRuns: 'id, source, finishedAt',
+  portfolioEvents: 'id, source, type, securityKey, occurredAt',
+  portfolioEventLinks: '[eventId+recordTable+recordId], eventId, [recordTable+recordId]',
+  portfolioEventOverrides: 'id, eventId',
+  portfolioObservations: 'id, capturedAt, valuationDate, status',
+  portfolioObservationPositions: '[observationId+positionId], observationId, securityKey',
+  portfolioObservationCash: '[observationId+accountId], observationId',
+}
+
 /** Leave a version 11 database on disk, with every table or only some filled, and return its rows. */
 async function createV11Database(only?: (keyof typeof syntheticProfile)[]) {
   const old = new Dexie('lokfi')
@@ -62,14 +74,34 @@ beforeEach(async () => {
   await db.delete()
 })
 
+it('upgrades a version 12 database without changing a row', async () => {
+  const old = new Dexie('lokfi')
+  old.version(12).stores(V12_SCHEMA)
+  await old.open()
+  const before: Record<string, unknown[]> = {}
+  for (const table of old.tables) {
+    await table.bulkAdd(
+      structuredClone(syntheticProfile[table.name as keyof typeof syntheticProfile] ?? []) as unknown[]
+    )
+    before[table.name] = await table.toArray()
+  }
+  old.close()
+
+  // Version 7 is the format the version 12 app reads and writes
+  expect(await backUpBeforeUpgrade()).toMatchObject({ version: 7, portfolioEvents: before.portfolioEvents })
+  await db.open()
+  expect(db.verno).toBe(13)
+  for (const table of db.tables) expect(await table.toArray(), table.name).toEqual(before[table.name] ?? [])
+})
+
 describe('upgrading a version 11 database', () => {
   it('keeps every existing row exactly as it was and adds empty tables', async () => {
     const before = await createV11Database()
     await db.open()
 
-    expect(db.verno).toBe(12)
+    expect(db.verno).toBe(13)
     for (const table of db.tables) expect(await table.toArray(), table.name).toEqual(before[table.name] ?? [])
-    expect(db.tables.length).toBe(Object.keys(V11_SCHEMA).length + 7)
+    expect(db.tables.length).toBe(Object.keys(V11_SCHEMA).length + 10)
   })
 
   it('offers a backup first, without upgrading, that the old version can restore', async () => {
