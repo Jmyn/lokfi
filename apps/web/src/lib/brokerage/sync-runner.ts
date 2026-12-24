@@ -66,6 +66,8 @@ export interface SourceSyncResult {
 const DEEP_SYNC_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000
 const DEEP_SYNC_LOOKBACK_DAYS = 180
 
+const RESTORED_MEANWHILE = 'A backup was restored while this sync was running, so the sync was discarded. Sync again.'
+
 /** Per-source deep-sync timestamp setting key (legacy global key: brokerage_deepSyncAt) */
 function deepSyncKey(source: string): string {
   return source === 'tiger' ? 'brokerage_deepSyncAt' : `brokerage_deepSyncAt:${source}`
@@ -154,9 +156,7 @@ async function fetchAndSave({ db, provider, mode, onProgress }: SyncSourceOption
       db.settings,
     ],
     async () => {
-      if ((await getBackupRestoreRevision(db)) !== restoreRevision) {
-        throw new Error('A backup was restored while this sync was running, so the sync was discarded. Sync again.')
-      }
+      if ((await getBackupRestoreRevision(db)) !== restoreRevision) throw new Error(RESTORED_MEANWHILE)
       await saveStaged(adapter, staged, provider, mode)
       if ((overrides || mode === 'full') && staged.succeeded('fund_details')) {
         await db.settings.put({ key: deepSyncKey(source), value: String(Date.now()) })
@@ -166,7 +166,8 @@ async function fetchAndSave({ db, provider, mode, onProgress }: SyncSourceOption
 
   // Crypto.com reports no cost basis: recompute it from the saved ledger. Idempotent.
   if (provider instanceof CdcProvider) {
-    await enrichCdcPositions(db, (token, date) => provider.getDailyClose(token, date))
+    const priceLookup = (token: string, date: string) => provider.getDailyClose(token, date)
+    if (!(await enrichCdcPositions(db, priceLookup, restoreRevision))) throw new Error(RESTORED_MEANWHILE)
   }
 
   return {

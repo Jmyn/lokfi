@@ -156,10 +156,12 @@ export class DexieSyncAdapter implements SyncDatabase {
     await table.bulkPut(fresh.filter((row) => (storedIdByKey.get(keyOf(row)) ?? row.id) === row.id))
   }
 
-  /** Replace the source's cash balances. An account always has some, so an empty list is not trusted. */
+  /**
+   * Update the cash balances that were fetched. Stored balances that were not
+   * returned stay, because a provider cannot yet tell a closed balance from one
+   * the broker left out.
+   */
   async upsertAccounts(accounts: BrokerageAccount[]): Promise<void> {
-    if (accounts.length === 0) return
-    await this.db.brokerageAccounts.where('source').equals(this.source).delete()
     await this.db.brokerageAccounts.bulkPut(accounts)
   }
 

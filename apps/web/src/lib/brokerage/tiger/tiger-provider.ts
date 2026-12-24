@@ -34,6 +34,15 @@ import type {
   TigerPosition,
 } from './tiger-types'
 
+/** One record for the asset and one per segment, without those that carry no cash value */
+function adaptAssetWithSegments(asset: TigerAsset): BrokerageAccount[] {
+  const hasCash = ({ cashValue }: { cashValue?: number }) => typeof cashValue === 'number'
+  return [
+    ...(hasCash(asset) ? [adaptAsset(asset)] : []),
+    ...(asset.segments ?? []).filter(hasCash).map((segment) => adaptAssetSegment(segment, asset.currency)),
+  ]
+}
+
 /**
  * Response shape from the Tiger K-line API.
  *
@@ -172,7 +181,12 @@ export class TigerProvider implements BrokerageProvider {
           bizContent: this.bizContent(bizContent),
         })
 
-        const orders = Array.isArray(response) ? response : (response?.items ?? [])
+        // A full sync replaces every day it gets trades for, so a page that
+        // cannot be read must fail the fetch instead of ending it early.
+        const orders = Array.isArray(response) ? response : response?.items
+        if (!Array.isArray(orders)) {
+          throw new Error(`Tiger returned an unexpected trades response for ${label}`)
+        }
 
         for (const order of orders) {
           const txn = adaptOrder(order)
@@ -243,8 +257,11 @@ export class TigerProvider implements BrokerageProvider {
       }),
     })
 
-    const totalPageCount = firstPage?.pageCount ?? 1
-    const allRaw: TigerFundDetail[] = firstPage?.items ?? []
+    if (!Array.isArray(firstPage?.items)) {
+      throw new Error('Tiger returned an unexpected fund details response')
+    }
+    const totalPageCount = firstPage.pageCount ?? 1
+    const allRaw: TigerFundDetail[] = firstPage.items
 
     // Fetch remaining pages (2 through pageCount) using offset-based pagination
     for (let page = 2; page <= totalPageCount; page++) {
@@ -303,6 +320,10 @@ export class TigerProvider implements BrokerageProvider {
     return adapted
   }
 
+  /**
+   * Fetch cash balances. A balance Tiger did not include is left out, so the
+   * stored one is kept instead of being overwritten with zero.
+   */
   async fetchAccount(_onProgress?: ProviderProgress): Promise<BrokerageAccount[]> {
     // Assets response: { items: TigerAsset[] } where each item has segments[]
     type AssetResponse = { items?: TigerAsset[] }
@@ -314,16 +335,10 @@ export class TigerProvider implements BrokerageProvider {
       bizContent: this.bizContent(),
     })
 
-    const items = standard?.items ?? []
-    for (const item of items) {
-      accounts.push(adaptAsset(item))
-      // Also add per-segment records
-      if (item.segments) {
-        for (const seg of item.segments) {
-          accounts.push(adaptAssetSegment(seg, item.currency))
-        }
-      }
+    if (!Array.isArray(standard?.items) || standard.items.length === 0) {
+      throw new Error('Tiger returned no account balances')
     }
+    accounts.push(...standard.items.flatMap(adaptAssetWithSegments))
 
     // Prime assets may fail if account doesn't have futures permissions
     try {
@@ -331,15 +346,7 @@ export class TigerProvider implements BrokerageProvider {
         method: 'prime_assets',
         bizContent: this.bizContent(),
       })
-      const primeItems = prime?.items ?? []
-      for (const item of primeItems) {
-        accounts.push(adaptAsset(item))
-        if (item.segments) {
-          for (const seg of item.segments) {
-            accounts.push(adaptAssetSegment(seg, item.currency))
-          }
-        }
-      }
+      accounts.push(...(prime?.items ?? []).flatMap(adaptAssetWithSegments))
     } catch {
       // Non-critical — prime assets unavailable
     }

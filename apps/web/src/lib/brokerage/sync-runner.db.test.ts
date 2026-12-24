@@ -11,9 +11,11 @@ import { dumpTables, loadSyntheticProfile } from '../../test/syntheticProfile'
 import { buildBackupPayload, importBackupPayload } from '../db/backup'
 import { db } from '../db/db'
 import { CdcProvider } from './cdc/cdc-provider'
+import { recomputeCdcBasis } from './cdc/recompute-basis'
 import { CredentialManager } from './credential-manager'
 import { DexieCredentialStore } from './dexie-credential-store'
 import { describeSyncFailures, syncAllSources, syncSource } from './sync-runner'
+import { TigerProvider } from './tiger/tiger-provider'
 
 // Skip the orchestrator's one-second retry pause; shorter waits stay real.
 const realSetTimeout = globalThis.setTimeout
@@ -180,11 +182,11 @@ describe.each(['full', 'incremental'] as const)('%s sync', (mode) => {
     expect(await db.brokeragePositionExtensions.count()).toBe(1)
   })
 
-  it('replaces cash balances, but not with an empty answer', async () => {
-    await syncSource({ db, provider: fakeBroker({ fetchAccount: answer([]) }), mode })
-    expect(await db.brokerageAccounts.count()).toBe(2)
-    await syncSource({ db, provider: fakeBroker(), mode })
-    expect(await db.brokerageAccounts.toArray()).toEqual([account(999)])
+  it('updates the cash balances it received and keeps the others', async () => {
+    const [sgd, usd] = await db.brokerageAccounts.toArray()
+    const updated = { ...usd, cashBalance: 999 }
+    await syncSource({ db, provider: fakeBroker({ fetchAccount: answer([updated]) }), mode })
+    expect(await db.brokerageAccounts.toArray()).toEqual([sgd, updated])
   })
 
   it('stores the same records however often it runs', async () => {
@@ -211,6 +213,87 @@ describe.each(['full', 'incremental'] as const)('%s sync', (mode) => {
     })
     await expect(syncSource({ db, provider, mode })).rejects.toThrow('backup was restored')
     expect(await pick(BROKER_DATA)).toEqual(before)
+  })
+})
+
+describe('answers that are incomplete', () => {
+  const tiger = (respond: (method: string, params: Record<string, unknown>) => unknown, account = '12345678') =>
+    Object.assign(new TigerProvider({ config: { tigerId: 't', privateKey: 'k', account } }), {
+      client: {
+        execute: async ({ method, bizContent }: { method: string; bizContent: string }) =>
+          respond(method, JSON.parse(bizContent)),
+      },
+    })
+
+  it('keeps the trades of a day when only the first page of it arrived', async () => {
+    const now = Date.now()
+    const today = new Date(now).toISOString()
+    await db.brokerageTransactions.bulkAdd([trade('p1', today), trade('p2', today, { price: 11 })])
+    const before = await pick(['brokerageTransactions', 'brokerageFundDetails'])
+    const order = {
+      id: 'p1',
+      symbol: 'AAA',
+      secType: 'STK',
+      action: 'BUY',
+      currency: 'USD',
+      status: 'Filled',
+      totalQuantity: 1,
+      filledQuantity: 1,
+      avgFillPrice: 10,
+      latestTime: now,
+    }
+    const provider = tiger((method, params) => {
+      if (method !== 'filled_orders') return { items: [] }
+      return params.page_token ? {} : { items: [order], nextPageToken: 'next' }
+    })
+    const result = await syncSource({ db, provider, mode: 'full' })
+
+    expect(result.failures.map((f) => f.category)).toContain('transactions')
+    expect(await pick(['brokerageTransactions', 'brokerageFundDetails'])).toEqual(before)
+  })
+
+  const failing = () => {
+    throw new TypeError('Failed to fetch')
+  }
+  const usdOnly = { items: [{ currency: 'USD', cashValue: 1600, segments: [{ category: 'S' }] }] }
+  describe.each([
+    ['Standard', '12345678'],
+    ['Global', 'U1234567'],
+  ])('cash of a %s Tiger account', (_type, id) => {
+    it.each([
+      ['assets fails', failing, () => ({}), 1500],
+      ['assets is malformed', () => ({}), () => ({}), 1500],
+      ['prime_assets fails', () => usdOnly, failing, 1600],
+      ['a currency and a segment balance are missing', () => usdOnly, () => ({}), 1600],
+    ])('is kept when %s', async (_case, assets, prime, usd) => {
+      await db.brokerageAccounts.add(account(1500))
+      const provider = tiger((method) => {
+        if (method === 'assets') return assets()
+        return method === 'prime_assets' ? prime() : { items: [] }
+      }, id)
+      await syncSource({ db, provider, mode: 'full' })
+      expect((await db.brokerageAccounts.toArray()).map((a) => [a.id, a.cashBalance])).toEqual([
+        ['tiger_SGD', 250],
+        ['tiger_USD', usd],
+        ['tiger_USD_S', 1500],
+      ])
+    })
+  })
+
+  it.each([[{}], [{ position_balances: [{}] }]])('keeps Crypto.com holdings when the answer is %j', async (balance) => {
+    const before = await pick(['brokerageAccounts'])
+    const provider = Object.assign(new CdcProvider({ config: { apiKey: 'k', apiSecret: 's' } }), {
+      client: { execute: async () => ({ data: [balance] }) },
+      fetchTransactions: answer([]),
+      fetchFundDetails: answer([]),
+      getDailyClose: async () => null,
+    })
+    const result = await syncSource({ db, provider, mode: 'full' })
+
+    expect(result.failures.map((f) => f.category)).toEqual(['positions', 'account'])
+    const after = await pick(['brokerageAccounts'])
+    expect(after).toEqual(before)
+    expect(await db.brokeragePositions.get('BTC_CRYPTO_cdc')).toMatchObject({ quantity: 0.5 })
   })
 })
 
@@ -257,6 +340,23 @@ describe('full sync of a broker that serves its whole history', () => {
     expect(await db.brokerageFundDetails.toArray()).toEqual(before)
   })
 })
+
+/** Holdings with a quantity the stored trades do not explain, so a price lookup is needed */
+const cdcAnswers = {
+  fetchPositions: answer([
+    {
+      ...position('BTC', 'cdc'),
+      id: 'BTC_CRYPTO_cdc',
+      secType: 'CRYPTO',
+      quantity: 0.5,
+      avgCost: 0,
+      marketValue: 30000,
+    },
+  ]),
+  fetchTransactions: answer([]),
+  fetchFundDetails: answer([]),
+  fetchAccount: answer([]),
+}
 
 describe('full sync of a broker with limited history', () => {
   const recent = trade('recent', '2026-06-29T15:00:00.000Z', { id: 'cdc_recent', source: 'cdc', symbol: 'BTC_USD' })
@@ -311,6 +411,50 @@ describe('full sync of a broker with limited history', () => {
     expect(btc?.avgCost).toBeCloseTo((5005 + 15000) / 0.5)
     const quality = await db.brokeragePositionExtensions.get(['BTC_CRYPTO_cdc', 'basisQuality'] as never)
     expect(quality?.value).toBe('"manual"')
+  })
+})
+
+describe('restoring a backup while Crypto.com prices are looked up', () => {
+  // The restored profile differs from the one being priced, so any late write shows.
+  async function restoreDuringLookup() {
+    const backup = structuredClone(await buildBackupPayload(db))
+    const btc = (backup.brokeragePositions as BrokeragePosition[]).find((p) => p.source === 'cdc')
+    if (btc) Object.assign(btc, { quantity: 7, avgCost: 123 })
+    let restored: unknown
+    const lookup = vi.fn(async () => {
+      if (!restored) {
+        await importBackupPayload(db, structuredClone(backup))
+        restored = await pick(BROKER_DATA)
+      }
+      return 40000
+    })
+    return { lookup, restored: () => restored }
+  }
+
+  beforeEach(async () => {
+    // Without a manual cost, the opening quantity needs a price
+    await db.costBasisOverrides.clear()
+  })
+
+  it('discards the sync', async () => {
+    const { lookup, restored } = await restoreDuringLookup()
+    const provider = Object.assign(new CdcProvider({ config: { apiKey: 'k', apiSecret: 's' } }), {
+      ...cdcAnswers,
+      getDailyClose: lookup,
+    })
+    await expect(syncSource({ db, provider, mode: 'full' })).rejects.toThrow('backup was restored')
+    expect(lookup).toHaveBeenCalled()
+    expect(await pick(BROKER_DATA)).toEqual(restored())
+  })
+
+  it('discards a recalculation started by a manual cost', async () => {
+    const { lookup, restored } = await restoreDuringLookup()
+    await new CredentialManager(new DexieCredentialStore(db)).store('cdc', { apiKey: 'k', apiSecret: 's' })
+    const spy = vi.spyOn(CdcProvider.prototype, 'getDailyClose').mockImplementation(lookup)
+    await recomputeCdcBasis(db)
+    spy.mockRestore()
+    expect(lookup).toHaveBeenCalled()
+    expect(await pick(BROKER_DATA)).toEqual(restored())
   })
 })
 

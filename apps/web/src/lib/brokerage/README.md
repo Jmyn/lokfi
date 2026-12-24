@@ -175,6 +175,8 @@ Rules to keep:
 
 - **Never wait for the network inside a Dexie transaction.** IndexedDB commits an idle transaction, so a later failure cannot undo a delete that came before it.
 - **A category that fails keeps its stored data.** Providers must throw on a response they do not understand. An empty holdings list means "everything was sold" and clears the stored holdings.
+- **Cash balances are only updated, never removed.** A balance the broker did not return stays as it was.
+- **A follow-up step that waits for the network checks the restore revision in its write transaction.** A backup may have been restored meanwhile.
 - **A full sync never removes history the broker did not return.** For a provider with `maxLookbackDays`, nothing stored is removed. For others, a day is replaced only if the broker returned records for that day.
 - **New work after a sync** (normalizing events, capturing a snapshot) belongs in step 3.
 

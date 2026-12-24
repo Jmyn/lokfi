@@ -16,6 +16,7 @@ import type {
   BrokeragePositionExtension,
   BrokerageTransaction,
 } from '@lokfi/brokerage-core'
+import { getBackupRestoreRevision } from '../../db/backup'
 import type { LokfiDatabase } from '../../db/db'
 import { loadOpeningCostOverrides } from '../../investments/costBasisOverrides'
 import { getSecurityKey } from '../../investments/portfolioBuckets'
@@ -233,10 +234,19 @@ async function buildBasisEvents(
  * Read CDC records from Dexie, compute enrichment, and persist updated
  * positions + basis extensions. Call after a successful CDC sync (including
  * deep syncs — recomputation is idempotent over the stored ledger).
+ *
+ * Price lookups use the network, so a backup can be restored while they run.
+ * The result then describes replaced records: nothing is written and the
+ * function returns false. A caller whose own work started earlier passes the
+ * restore revision it started from.
  */
-export async function enrichCdcPositions(db: LokfiDatabase, priceLookup: PriceLookup): Promise<void> {
+export async function enrichCdcPositions(
+  db: LokfiDatabase,
+  priceLookup: PriceLookup,
+  startRevision?: string | null
+): Promise<boolean> {
+  const restoreRevision = startRevision === undefined ? await getBackupRestoreRevision(db) : startRevision
   const positions = await db.brokeragePositions.filter((p) => p.source === SOURCE).toArray()
-  if (positions.length === 0) return
 
   const transactions = await db.brokerageTransactions.where('source').equals(SOURCE).toArray()
   const fundDetails = await db.brokerageFundDetails.where('source').equals(SOURCE).toArray()
@@ -250,8 +260,10 @@ export async function enrichCdcPositions(db: LokfiDatabase, priceLookup: PriceLo
     overrides
   )
 
-  await db.brokeragePositions.bulkPut(updated)
-  if (extensions.length > 0) {
+  return db.transaction('rw', db.brokeragePositions, db.brokeragePositionExtensions, db.settings, async () => {
+    if ((await getBackupRestoreRevision(db)) !== restoreRevision) return false
+    await db.brokeragePositions.bulkPut(updated)
     await db.brokeragePositionExtensions.bulkPut(extensions)
-  }
+    return true
+  })
 }
