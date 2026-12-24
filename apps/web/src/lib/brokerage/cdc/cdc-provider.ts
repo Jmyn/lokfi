@@ -47,6 +47,7 @@ import type {
   CdcTrade,
   CdcTradesResult,
   CdcTransactionsResult,
+  CdcUserBalance,
   CdcUserBalanceResult,
   CdcWithdrawalHistoryResult,
   CdcWithdrawalRecord,
@@ -99,6 +100,12 @@ function isOptionalEndpointUnavailable(error: unknown): boolean {
   return error instanceof CdcAuthError || error instanceof TypeError
 }
 
+/** Whether a value is a number or a numeric string. `Number` alone would read blanks, `false` and `[]` as zero. */
+function isNumeric(value: unknown): boolean {
+  if (typeof value === 'string') return value.trim() !== '' && Number.isFinite(Number(value))
+  return typeof value === 'number' && Number.isFinite(value)
+}
+
 /** Short, log-friendly description distinguishing CORS/network from API errors */
 function describeError(error: unknown): string {
   if (error instanceof TypeError) return `network/CORS error (${error.message})`
@@ -139,20 +146,45 @@ export class CdcProvider implements BrokerageProvider {
   // ── Account & positions ─────────────────────────────────────────────────
 
   async fetchAccount(_onProgress?: ProviderProgress): Promise<BrokerageAccount[]> {
-    const result = await this.client.execute<CdcUserBalanceResult>({
-      method: 'private/user-balance',
-    })
-    const balances = result?.data ?? []
+    const balances = await this.fetchUserBalances()
+    for (const { position_balances, total_cash_balance } of balances) {
+      const usd = position_balances.find((p) => p.instrument_name === 'USD')
+      if (!isNumeric(usd ? usd.market_value : total_cash_balance)) {
+        throw new Error('Crypto.com returned no readable cash balance')
+      }
+    }
     return balances.map(adaptUserBalance)
   }
 
   async fetchPositions(_onProgress?: ProviderProgress): Promise<BrokeragePosition[]> {
+    const balances = await this.fetchUserBalances()
+    return balances
+      .flatMap((b) => b.position_balances)
+      .map(adaptPositionBalance)
+      .filter((p): p is BrokeragePosition => p !== null)
+  }
+
+  /**
+   * Fetch the account balances and check that they are complete.
+   *
+   * No holdings means "everything was sold" and clears the stored ones. Only an
+   * explicit empty list or a zero quantity may say so, never a missing field.
+   */
+  private async fetchUserBalances(): Promise<CdcUserBalance[]> {
     const result = await this.client.execute<CdcUserBalanceResult>({
       method: 'private/user-balance',
     })
-    const balances = result?.data ?? []
-    const positionBalances = balances.flatMap((b) => b.position_balances ?? [])
-    return positionBalances.map(adaptPositionBalance).filter((p): p is BrokeragePosition => p !== null)
+    const balances = result?.data
+    if (!Array.isArray(balances) || balances.length === 0) {
+      throw new Error('Crypto.com returned no account balances')
+    }
+    const complete = balances.every(
+      (b) =>
+        Array.isArray(b?.position_balances) &&
+        b.position_balances.every((p) => p?.instrument_name && isNumeric(p.quantity))
+    )
+    if (!complete) throw new Error('Crypto.com returned incomplete account balances')
+    return balances
   }
 
   async validateConnection(): Promise<boolean> {
