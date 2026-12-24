@@ -23,6 +23,7 @@ import type {
 } from '@lokfi/brokerage-core'
 import { getBackupRestoreRevision } from '../db/backup'
 import type { LokfiDatabase } from '../db/db'
+import { markEventsOutdated, refreshPortfolioEvents } from '../investments/events/portfolioEvents'
 import { enrichCdcPositions } from './cdc/cdc-basis-enrichment'
 import { CdcProvider } from './cdc/cdc-provider'
 import { CredentialManager } from './credential-manager'
@@ -156,6 +157,7 @@ async function fetchAndSave({ db, provider, mode, onProgress }: SyncSourceOption
       db.settings,
     ],
     async () => {
+      await markEventsOutdated(db, source)
       if ((await getBackupRestoreRevision(db)) !== restoreRevision) throw new Error(RESTORED_MEANWHILE)
       await saveStaged(adapter, staged, provider, mode)
       if ((overrides || mode === 'full') && staged.succeeded('fund_details')) {
@@ -163,6 +165,8 @@ async function fetchAndSave({ db, provider, mode, onProgress }: SyncSourceOption
       }
     }
   )
+
+  await refreshPortfolioEvents(db)
 
   // Crypto.com reports no cost basis: recompute it from the saved ledger. Idempotent.
   if (provider instanceof CdcProvider) {

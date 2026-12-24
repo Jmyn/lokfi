@@ -239,6 +239,7 @@ export function adaptJournalEntry(raw: CdcJournalEntry): BrokerageFundDetail | n
     action: isTrade && (raw.side === 'BUY' || raw.side === 'SELL') ? raw.side : undefined,
     quantity: qty !== 0 ? Math.abs(qty) : undefined,
     businessDate: new Date(raw.event_timestamp_ms).toISOString(),
+    ...(raw.trade_id ? { tradeId: raw.trade_id } : {}),
   }
 }
 
@@ -282,7 +283,8 @@ function adaptWalletRecord(
 /**
  * Drop journal ONCHAIN_* transfer entries that duplicate a richer wallet
  * deposit/withdrawal record: same token, same calendar date, same absolute
- * quantity (0.1% tolerance).
+ * quantity (0.1% tolerance). Each wallet record replaces one journal entry, so
+ * a second transfer of the same size on the same day is kept.
  */
 export function dedupeTransfers(
   journalDetails: BrokerageFundDetail[],
@@ -300,10 +302,11 @@ export function dedupeTransfers(
     if (j.classifiedType !== 'TRANSFER_IN' && j.classifiedType !== 'TRANSFER_OUT') return true
     const jQty = Math.abs(j.quantity ?? j.amount)
     const jDate = j.businessDate.slice(0, 10)
-    const isDupe = walletKeys.some(
+    const match = walletKeys.findIndex(
       (w) => w.symbol === j.symbol && w.date === jDate && Math.abs(w.qty - jQty) <= jQty * 0.001
     )
-    return !isDupe
+    if (match >= 0) walletKeys.splice(match, 1)
+    return match < 0
   })
 }
 

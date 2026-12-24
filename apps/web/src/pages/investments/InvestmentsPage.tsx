@@ -7,6 +7,7 @@ import { SyncProgressBar } from '../../lib/brokerage/SyncProgressBar'
 import type { SyncProgress } from '../../lib/brokerage/sync-orchestrator'
 import { db } from '../../lib/db/db'
 import { useFxRates } from '../../lib/fx/useFxRates'
+import { loadPortfolioEvents, refreshPortfolioEvents } from '../../lib/investments/events/portfolioEvents'
 import { ClosedPositionsTab } from './ClosedPositionsTab'
 import { CurrencySelector } from './CurrencySelector'
 import { DividendsTab } from './DividendsTab'
@@ -15,6 +16,7 @@ import { HoldingsTab } from './HoldingsTab'
 import { InvestmentsTabs } from './InvestmentsTabs'
 import { InvestmentsTransactionsTab } from './InvestmentsTransactionsTab'
 import { OverviewTab } from './OverviewTab'
+import { ReviewTab } from './ReviewTab'
 import { SignalTab } from './SignalTab'
 import { type CurrencyOption, getPreferredCurrency, setPreferredCurrency } from './currencyPreference'
 
@@ -23,7 +25,7 @@ export function InvestmentsPage() {
   const location = useLocation()
   const searchParams = new URLSearchParams(location.search)
   const tab = searchParams.get('tab') || 'overview'
-  const validTabs = ['overview', 'holdings', 'closed', 'transactions', 'dividends', 'signals']
+  const validTabs = ['overview', 'holdings', 'closed', 'transactions', 'dividends', 'signals', 'review']
   const activeTab = validTabs.includes(tab) ? tab : 'overview'
 
   const [preferredCurrency, setPreferredCurrencyState] = useState<CurrencyOption>('SGD')
@@ -42,6 +44,14 @@ export function InvestmentsPage() {
   const lastSyncLog = useLiveQuery(async () => {
     const logs = await db.brokerageSyncLog.orderBy('lastSyncAt').reverse().limit(1).toArray()
     return logs[0] ?? null
+  }, [])
+
+  const portfolio = useLiveQuery(() => loadPortfolioEvents(db), [])
+  const reviewCount = portfolio?.events.filter((event) => event.review).length ?? 0
+
+  useEffect(() => {
+    // Records saved by an older Lokfi, or restored from its backup, have no events yet.
+    refreshPortfolioEvents(db)
   }, [])
 
   useEffect(() => {
@@ -211,7 +221,7 @@ export function InvestmentsPage() {
       )}
 
       {/* Tabs */}
-      <InvestmentsTabs activeTab={activeTab} onTabChange={setTab} />
+      <InvestmentsTabs activeTab={activeTab} onTabChange={setTab} reviewCount={reviewCount} />
 
       {/* Tab content */}
       <div className="mt-6">
@@ -249,6 +259,7 @@ export function InvestmentsPage() {
           />
         )}
         {activeTab === 'signals' && <SignalTab />}
+        {activeTab === 'review' && <ReviewTab portfolio={portfolio} />}
       </div>
     </div>
   )

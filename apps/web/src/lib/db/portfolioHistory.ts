@@ -3,7 +3,8 @@
  * observations captured after a sync (#43).
  *
  * They sit beside the brokerage tables, which stay the record of what the
- * broker sent. Nothing writes these tables yet.
+ * broker sent. Events are rebuilt from those records after every sync, see
+ * `lib/investments/events`; only the overrides hold something the user entered.
  *
  * Only the keys and indexes in `db.ts` are fixed by the database version.
  * Other fields can be added here without a schema change, and backups carry
@@ -55,6 +56,45 @@ export interface DbPortfolioEvent {
   netAmount?: number
   fees?: number
   taxes?: number
+  /** Symbol as the broker wrote it, also when the exact security is not known */
+  symbol?: string
+  /** Value in `currency` of units received or sent without cash, such as a staking reward */
+  inKindValue?: number
+  /** `estimate`: calculated from a fill, because no cash entry was found for it */
+  amountSource?: 'broker' | 'estimate'
+  /** Shared by separate events that belong together: both legs of a conversion, an option and its shares */
+  groupId?: string
+  /** Units of the other currency per unit of `currency`, for one leg of a conversion */
+  fxRate?: number
+  /** What the records could not settle; the user can */
+  review?: EventReview[]
+}
+
+export type EventReviewKind =
+  /** The broker's type is not known to Lokfi */
+  | 'unclassified'
+  /** A fill and a cash entry that may be one trade, but whose amounts differ */
+  | 'possible_same_trade'
+  /** A trade whose cash entry should have arrived by now */
+  | 'no_cash_entry'
+  /** A cash entry for a trade without a matching fill, so the units are not known */
+  | 'no_fill'
+  /** A conversion with only one clear leg */
+  | 'unpaired_conversion'
+  /** An assignment, exercise or expiry whose contract is not clear */
+  | 'unclear_option'
+  /** Identical entries, counted once */
+  | 'repeated_entry'
+
+export interface EventReview {
+  kind: EventReviewKind
+  /** The other record in question, for `possible_same_trade` */
+  record?: RecordRef
+}
+
+export interface RecordRef {
+  recordTable: BrokerRecordTable
+  recordId: string
 }
 
 /** Tables that hold original broker records */
@@ -73,6 +113,16 @@ export interface DbPortfolioEventOverride {
   eventId: string
   /** Fields that replace the normalized ones */
   changes: Partial<Omit<DbPortfolioEvent, 'id'>>
+  /** Review questions this answers. A question of another kind may still come up later. */
+  reviewed?: EventReviewKind[]
+  /**
+   * An answer that changes how records are combined: `same_trade` joins the
+   * fill and the cash entry, `separate` keeps them apart, and `count_all` makes
+   * every repeated entry an event of its own.
+   */
+  decision?: 'same_trade' | 'separate' | 'count_all'
+  /** The records the user looked at, so the override follows them if their IDs or the event ID change */
+  records?: Array<RecordRef & { key: string }>
   note?: string
   createdAt: string // ISO 8601
 }
