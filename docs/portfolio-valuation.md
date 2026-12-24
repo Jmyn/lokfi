@@ -13,6 +13,7 @@
 
 - The broker's market value already includes quantity and contract multiplier, so it is used as is. Shorts are always negative.
 - A future counts as its unrealized profit or loss, not its notional value.
+- Tiger lists funds only when asked, so Standard accounts are read with two requests: stocks and options, then funds. If either fails, the saved holdings are kept.
 - A holding without a market value is left out and flagged. Its cost is never used instead.
 
 ## Currencies
@@ -37,4 +38,4 @@ New rows carry `valuationVersion: 2` and a `coverage` of `complete` or `incomple
 
 ## Checking Tiger's response
 
-`pnpm --filter @lokfi/web test-tiger --shape` prints field names and yes/no checks without any amounts, quantities, symbols or account numbers.
+`pnpm --filter @lokfi/web test-tiger --shape` prints field names and yes/no checks without any amounts, quantities, symbols or account numbers. The first run on a real Standard account confirmed the cash fields, and that `assets` repeats the securities cash from `prime_assets`.

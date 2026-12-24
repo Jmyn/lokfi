@@ -117,14 +117,20 @@ export async function printShape(
   print(`Account type by ID format: ${isGlobal ? 'Global' : 'Standard or paper'}`)
 
   const responses = new Map<string, unknown>()
-  for (const method of ['assets', 'prime_assets', 'positions']) {
-    print(`\n== ${method} ==`)
+  const requests: Array<[name: string, method: string, extra?: Record<string, string>]> = [
+    ['assets', 'assets'],
+    ['prime_assets', 'prime_assets', { base_currency: 'USD' }],
+    ['positions', 'positions'],
+    ['fund positions', 'positions', { sec_type: 'FUND' }],
+  ]
+  for (const [name, method, extra] of requests) {
+    print(`\n== ${name} ==`)
     try {
       const data = await client.execute<unknown>({
         method,
-        bizContent: JSON.stringify({ account, ...(method === 'prime_assets' ? { base_currency: 'USD' } : {}) }),
+        bizContent: JSON.stringify({ account, ...extra }),
       })
-      responses.set(method, data)
+      responses.set(name, data)
       for (const [path, types] of collectShape(data)) print(`${path}: ${[...types].sort().join(' | ')}`)
     } catch (error) {
       const code = (error as { code?: unknown }).code
@@ -146,8 +152,27 @@ export async function printShape(
     ])}`
   )
 
-  const raw = responses.get('positions') as { items?: TigerPosition[] } | TigerPosition[] | undefined
-  const positions = Array.isArray(raw) ? raw : (raw?.items ?? [])
+  const list = (name: string): TigerPosition[] => {
+    const raw = responses.get(name) as { items?: TigerPosition[] } | TigerPosition[] | undefined
+    return Array.isArray(raw) ? raw : (raw?.items ?? [])
+  }
+  const securities = list('positions')
+  const funds = list('fund positions')
+  const rates = new Map(segments.flatMap((s) => s.currencyAssets ?? []).map((a) => [a.currency, a.forexRate]))
+  for (const [category, held] of [
+    ['S', securities],
+    ['F', funds],
+  ] as const) {
+    const gross = segments.find((segment) => segment.category === category)?.grossPositionValue
+    const values = held.map((p) => (p.marketValue ?? Number.NaN) * (rates.get(p.currency ?? 'USD') ?? Number.NaN))
+    const sum = values.reduce((total, amount) => total + amount, 0)
+    const answer = gross === undefined || Number.isNaN(sum) ? undefined : near(sum, gross)
+    print(`segment ${category}: grossPositionValue = its listed holdings: ${yesNo([answer])}`)
+  }
+  const cnh = segments.flatMap((s) => s.currencyAssets ?? []).filter((asset) => asset.currency === 'CNH')
+  print(`CNH cash is zero: ${yesNo(cnh.map((asset) => asset.cashBalance === 0))}`)
+
+  const positions = [...securities, ...funds]
   for (const type of [...new Set(positions.map((p) => p.secType))].sort()) {
     const name = CODE.test(type) ? type : '?'
     for (const [label, answer] of checkPositions(positions.filter((p) => p.secType === type))) {

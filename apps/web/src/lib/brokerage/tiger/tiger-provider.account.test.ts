@@ -84,6 +84,35 @@ describe('TigerProvider.fetchAccount', () => {
   )
 })
 
+describe('TigerProvider.fetchPositions', () => {
+  const stock = { symbol: 'STOCK', secType: 'STK', position: 1, averageCost: 1 }
+  const fund = { symbol: 'FUND1', secType: 'FUND', position: 1, averageCost: 1 }
+  const answer = (forFunds: () => Promise<unknown>) =>
+    vi
+      .spyOn(TigerHttpClient.prototype, 'execute')
+      .mockImplementation(({ bizContent }) =>
+        JSON.parse(bizContent).sec_type === 'FUND' ? forFunds() : Promise.resolve({ items: [stock] })
+      )
+
+  it('adds fund holdings, which Tiger only returns on request', async () => {
+    answer(async () => ({ items: [stock, fund] }))
+    expect((await provider('12345678').fetchPositions()).map((p) => p.symbol)).toEqual(['STOCK', 'FUND1'])
+  })
+
+  it('fails when funds cannot be read instead of dropping them', async () => {
+    answer(async () => {
+      throw new TypeError('Failed to fetch')
+    })
+    await expect(provider('12345678').fetchPositions()).rejects.toThrow('Failed to fetch')
+  })
+
+  it('makes one request for Global accounts', async () => {
+    const execute = answer(async () => ({ items: [] }))
+    expect(await provider('U1234567').fetchPositions()).toHaveLength(1)
+    expect(execute).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('adaptPosition quantity', () => {
   const raw = { account: 'demo', symbol: 'DEMO', secType: 'STK', averageCost: 100, position: 773, positionScale: 5 }
 

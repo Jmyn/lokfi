@@ -78,10 +78,27 @@ export class TigerProvider implements BrokerageProvider {
     })
   }
 
+  /** Tiger serves Global accounts (IDs starting with U, or DU for paper) from older endpoints */
+  private get isGlobalAccount(): boolean {
+    return /^D?U/i.test(this.account)
+  }
+
+  /**
+   * Fetch all holdings. Without a `sec_type`, Tiger returns stocks and options
+   * but not funds, so Standard accounts need a second request. If either
+   * request fails the whole fetch fails, which keeps the saved holdings.
+   */
   async fetchPositions(_onProgress?: ProviderProgress): Promise<BrokeragePosition[]> {
+    const positions = await this.fetchPositionList()
+    if (this.isGlobalAccount) return positions
+    const funds = await this.fetchPositionList({ sec_type: 'FUND' })
+    return [...new Map([...positions, ...funds].map((position) => [position.id, position])).values()]
+  }
+
+  private async fetchPositionList(filter?: { sec_type: string }): Promise<BrokeragePosition[]> {
     const raw = await this.client.execute<unknown>({
       method: 'positions',
-      bizContent: this.bizContent(),
+      bizContent: this.bizContent(filter),
     })
 
     // Debug: log response shape
@@ -303,13 +320,13 @@ export class TigerProvider implements BrokerageProvider {
   }
 
   /**
-   * Fetch cash and account totals. Tiger serves Global accounts (IDs starting
-   * with U, or DU for paper) from `assets` and all others from `prime_assets`.
+   * Fetch cash and account totals: Global accounts from `assets`, all others
+   * from `prime_assets`.
    *
    * Errors are never swallowed: a failed sync must keep the saved balances.
    */
   async fetchAccount(_onProgress?: ProviderProgress): Promise<BrokerageAccount[]> {
-    if (!/^D?U/i.test(this.account)) {
+    if (!this.isGlobalAccount) {
       const prime = await this.client.execute<TigerPrimeAsset>({
         method: 'prime_assets',
         bizContent: this.bizContent({ base_currency: 'USD' }),

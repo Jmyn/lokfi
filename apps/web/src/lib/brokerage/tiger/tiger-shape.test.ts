@@ -9,8 +9,8 @@ const responses: Record<string, unknown> = {
         category: 'S',
         currency: 'USD',
         cashBalance: 7198.59,
-        grossPositionValue: -250.59,
-        netLiquidation: 6948,
+        grossPositionValue: -246,
+        netLiquidation: 6952.59,
         currencyAssets: [
           { currency: 'USD', cashBalance: 6456.75, forexRate: 1 },
           { currency: 'HKD', cashBalance: 5800.29, forexRate: 0.1279 },
@@ -53,9 +53,11 @@ describe('printShape', () => {
     expect(output).toContain('data.segments[].category: "S"')
     expect(output).toContain('request failed (code 1010)')
     expect(output).toContain('segment S: cashBalance = sum of currencyAssets: yes')
+    expect(output).toContain('segment S: grossPositionValue = its listed holdings: yes')
     expect(output).toContain('segment S: netLiquidation = cashBalance + grossPositionValue: yes')
     expect(output).toContain('OPT positions: marketValue = positionQty x latestPrice x multiplier: yes')
+    expect(output).toContain('CNH cash is zero: cannot tell')
     expect(output).toContain('OPT positions: marketValue is negative for shorts: yes')
-    expect(output).not.toMatch(/\d{5}|SECRET|Secret|7198|6948|246|1\.23|0\.1279/)
+    expect(output).not.toMatch(/\d{5}|SECRET|Secret|7198|6952|246|1\.23|0\.1279/)
   })
 })
