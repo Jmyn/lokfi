@@ -1,5 +1,6 @@
 import 'fake-indexeddb/auto'
 import Ajv2020 from 'ajv/dist/2020'
+import type { Table } from 'dexie'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { EXPORTED_AT, PUT, UNCOVERED_CALL, loadExportFixture } from '../../../test/exportFixture'
 import { loadSyntheticProfile } from '../../../test/syntheticProfile'
@@ -7,9 +8,11 @@ import { adaptFundDetail } from '../../brokerage/tiger/tiger-adapter'
 import { buildBackupPayload, importBackupPayload, normalizeBackupForImport } from '../../db/backup'
 import { db } from '../../db/db'
 import type { CurrentExport, HistoryExport } from './buildJsonExport'
+import { contentHash } from './codes'
+import { CURRENT_GUIDE } from './guide'
 import { createHistoryExport, createJsonExport } from './index'
 import schema from './portfolio-export-v2.schema.json'
-import { allEvents, emptyStore, isMatchingPair, readExport } from './sampleReader'
+import { allEvents, emptyStore, isMatchingPair, readAll, readExport } from './sampleReader'
 
 async function current(at = EXPORTED_AT): Promise<{ file: CurrentExport; json: string; text: string }> {
   const { json, text } = await createJsonExport(db, at)
@@ -235,9 +238,9 @@ describe('text and JSON exports of the same moment', () => {
       ])
     ).toEqual(parsed.byMonth.map(([month, net, note]) => [month, number(net), note ?? '']))
 
-    const assigned = ({ kind, cashRequired, sharesMissing }: Record<string, unknown>) =>
+    const assigned = ({ kind, grossCashRequired, sharesMissing }: Record<string, unknown>) =>
       kind === 'put'
-        ? String(cashRequired)
+        ? String(grossCashRequired)
         : kind === 'covered_call'
           ? '0 (covered call; delivers shares)'
           : `unknown (call short ${sharesMissing} shares at assignment)`
@@ -357,6 +360,171 @@ describe('current export', () => {
     expect((await current()).file.snapshot).toBeNull()
   })
 
+  it.each([
+    ['settled cash', 'cash', { settledCash: 0 }],
+    ['a limit that was unknown', 'cash', { withdrawableCash: 0 }],
+    ['the margin', 'cash', { initialMargin: 100 }],
+    ['the price behind the same market value', 'holding', { latestPrice: 306 }],
+    ['the multiplier', 'holding', { multiplier: 10 }],
+  ])('does not name the snapshot once this changed: %s', async (_, kind, change) => {
+    await db.brokerageAccounts.update('private-tiger-USD-SEC', { settledCash: 5000 })
+    await db.portfolioObservationCash
+      .filter(({ accountId }) => accountId === 'private-tiger-USD-SEC')
+      .modify({ settledCash: 5000 })
+    expect((await current()).file.snapshot).not.toBeNull()
+    const table: Table = kind === 'cash' ? db.brokerageAccounts : db.brokeragePositions
+    const id = kind === 'cash' ? 'private-tiger-USD-SEC' : 'private-tiger-VTI-STK'
+    expect(await table.update(id, change)).toBe(1)
+    expect((await current()).file.snapshot).toBeNull()
+  })
+
+  it('does not present unassigned cash as cash that can be spent', async () => {
+    const usd = async () =>
+      (await current()).file.allocations.cash.find((c) => c.asset.segment === 'SEC' && c.currency === 'USD')!
+    expect((await usd()).spendable).toEqual({
+      status: 'unknown',
+      atMost: 2935,
+      notKnown: ['settled', 'withdrawable', 'open_orders'],
+    })
+
+    await db.strategyEntries.clear()
+    await db.brokerageAccounts.put({
+      ...(await db.brokerageAccounts.get('private-tiger-USD-SEC'))!,
+      cashBalance: 10000,
+      settledCash: 0,
+      withdrawableCash: 0,
+      availableCash: undefined,
+      lockedCash: undefined,
+    })
+    expect(await usd()).toMatchObject({
+      state: 'ok',
+      allocationHeadroom: 10000,
+      spendable: { status: 'unknown', atMost: 0, notKnown: ['broker_available', 'locked', 'open_orders'] },
+    })
+    expect(CURRENT_GUIDE.join(' ')).toContain('Do not size an order from allocationHeadroom')
+  })
+
+  describe('reconciliation', () => {
+    const cash = (id: string, segType: string, currency: string, balance?: number) => ({
+      observationId: id,
+      accountId: `private-tiger-${currency}-${segType}`,
+      source: 'tiger',
+      currency,
+      segType,
+      ...(balance !== undefined && { balance }),
+    })
+    async function addOpening() {
+      const first = 'observation:private-0'
+      const second = 'observation:private-1'
+      await db.portfolioObservations.add({
+        ...(await db.portfolioObservations.get(second))!,
+        id: first,
+        capturedAt: '2026-12-18T22:00:00.000Z',
+        valuationDate: '2026-12-18',
+      })
+      await db.portfolioObservationCash.bulkAdd([
+        cash(first, 'SEC', 'USD', 11000),
+        cash(second, 'SEC', 'USD', 5306.51),
+        cash(first, 'FUND', 'USD', 1000),
+        cash(second, 'FUND', 'USD', 3000),
+        cash(first, 'SEC', 'SGD', 50),
+        cash(second, 'SEC', 'SGD'),
+      ])
+    }
+
+    it('says so when nothing was compared', async () => {
+      const { file } = await current()
+      expect(file.reconciliation).toMatchObject({ status: 'not_available', rows: [] })
+      expect(file.unresolved.map(({ kind }) => kind)).toContain('no_balance_check')
+    })
+
+    it('names the compared snapshots and keeps what could not be checked', async () => {
+      await addOpening()
+      const { file } = await current()
+      expect(schemaErrors(file)).toEqual([])
+      const { opening, closing, status, isCurrent, rows } = file.reconciliation
+      expect(status).toBe('compared')
+      expect(opening!.valuationDate).toBe('2026-12-18')
+      expect(closing!.valuationDate).toBe('2026-12-22')
+      // The latest snapshot is partial, so the check ends earlier than the holdings in the file
+      expect(file.snapshot!.valuationDate).toBe('2026-12-23')
+      expect(closing!.snapshotId).not.toBe(file.snapshot!.id)
+      expect(isCurrent).toBe(false)
+
+      const row = (segment: string, currency: string) =>
+        rows.find((r) => r.kind === 'cash' && r.segment === segment && r.currency === currency)!
+      const trade = eventsIn(file).find(({ date }) => date === '2026-12-21')!
+      expect(row('SEC', 'USD')).toMatchObject({ status: 'matches', knownChange: -5693.49, residual: 0 })
+      expect(row('SEC', 'USD').eventIds).toContain(trade.id)
+      expect(row('FUND', 'USD')).toMatchObject({ status: 'not_covered', opening: 1000, closing: 3000, residual: 2000 })
+      expect(row('SEC', 'SGD')).toMatchObject({ status: 'unknown', closing: null, residual: null })
+      expect(file.unresolved.map(({ kind }) => kind)).toEqual(
+        expect.arrayContaining(['balance_not_covered', 'balance_unknown', 'balance_check_older'])
+      )
+    })
+  })
+
+  it('gives each tax entry and refund its own date, next to the grouped payment', async () => {
+    const [dividend] = await db.brokerageFundDetails.where('id').equals('private-entry-D1').toArray()
+    await db.brokerageFundDetails.bulkAdd(
+      (
+        [
+          ['G1', '2026-11-29', 100, 'DIVIDEND'],
+          ['G2', '2026-11-29', -30, 'DIVIDEND_TAX'],
+          ['G3', '2026-12-01', 20, 'DIVIDEND_TAX'],
+        ] as const
+      ).map(([id, businessDate, amount, classifiedType]) => ({
+        ...dividend,
+        id: `private-entry-${id}`,
+        symbol: 'VTI',
+        businessDate,
+        amount,
+        classifiedType,
+      }))
+    )
+    const { file } = await current()
+    const payment = file.distributions.payments.find(({ payDate }) => payDate === '2026-11-29')!
+    expect(payment).toMatchObject({ grossAmount: 100, withholdingTax: 10, netAmount: 90 })
+    expect(payment.entries.map(({ date, kind, amount }) => [date, kind, amount])).toEqual([
+      ['2026-11-29', 'dividend', 100],
+      ['2026-11-29', 'withholding', -30],
+      ['2026-12-01', 'refund', 20],
+    ])
+    const events = eventsIn(file)
+    for (const { eventId, date, amount } of payment.entries) {
+      expect(events.find(({ id }) => id === eventId)).toMatchObject({ date, netAmount: amount })
+    }
+  })
+
+  it('says which option multiplier it used', async () => {
+    const options = async () => {
+      const { file } = await current()
+      const assumed = file.unresolved.filter(({ kind }) => kind === 'multiplier_assumed')
+      return { put: file.positions.find((p) => p.contract === PUT)!, assumed }
+    }
+    const setMultiplier = (multiplier?: number) =>
+      db.brokeragePositions.where('id').equals(`private-tiger-${PUT}-OPT`).modify({ multiplier })
+    const others = (await options()).assumed.length
+
+    await setMultiplier(undefined)
+    const missing = await options()
+    expect(missing.put.multiplier).toBeNull()
+    expect(missing.put.option).toMatchObject({
+      multiplier: 100,
+      multiplierSource: 'assumed',
+      ifAssigned: { grossCashRequired: 28000 },
+    })
+    expect(missing.assumed).toHaveLength(others + 1)
+    expect(missing.assumed.flatMap(({ positionIds }) => positionIds)).toContain(missing.put.id)
+
+    await setMultiplier(10)
+    expect((await options()).put.option).toMatchObject({
+      multiplier: 10,
+      multiplierSource: 'broker',
+      ifAssigned: { grossCashRequired: 2800 },
+    })
+  })
+
   it('lists data problems and open questions of recent months', async () => {
     const { file } = await current()
     const kinds = file.unresolved.map(({ kind }) => kind)
@@ -407,11 +575,11 @@ describe('current export', () => {
   it('describes options, with the cash or shares an assignment needs', async () => {
     const { file } = await current()
     const option = (contract: string) => file.positions.find((p) => p.contract === contract)!.option!
-    expect(option(PUT)).toMatchObject({ right: 'put', ifAssigned: { kind: 'put', cashRequired: 28000 } })
+    expect(option(PUT)).toMatchObject({ right: 'put', ifAssigned: { kind: 'put', grossCashRequired: 28000 } })
     // 4 contracts need 400 shares and 300 are held
     expect(option(UNCOVERED_CALL).ifAssigned).toEqual({
       kind: 'uncovered_call',
-      cashRequired: null,
+      grossCashRequired: null,
       sharesMissing: 100,
     })
   })
@@ -511,28 +679,28 @@ describe('sample reader', () => {
   }
 
   it('reads overlapping exports without repeating an event', async () => {
-    const first = readExport(emptyStore(), await history())
+    const first = await readExport(emptyStore(), await history())
     expect(first.gaps).toEqual([])
     const count = ids(first.store).length
     expect(count).toBe(eventsIn(await history()).length)
 
-    const second = readExport(first.store, (await current(new Date('2026-12-24T09:00:00.000Z'))).file)
+    const second = await readExport(first.store, (await current(new Date('2026-12-24T09:00:00.000Z'))).file)
     expect(second.gaps).toEqual([])
     expect(ids(second.store)).toHaveLength(count)
     expect(new Set(ids(second.store)).size).toBe(count)
   })
 
   it('names exactly the months that are missing or were corrected, and a history file fills them', async () => {
-    const { store } = readExport(emptyStore(), await history())
+    const { store } = await readExport(emptyStore(), await history())
     await changeLater()
-    const behind = readExport(store, (await current(LATER)).file)
+    const behind = await readExport(store, (await current(LATER)).file)
     // February was corrected; December has more gaps now than when it was exported
     expect(behind.gaps).toEqual(['2026-02', '2026-12'])
     expect(new Set(ids(behind.store)).size).toBe(ids(behind.store).length)
 
-    const caughtUp = readExport(behind.store, await history(LATER))
+    const caughtUp = await readExport(behind.store, await history(LATER))
     expect(caughtUp.gaps).toEqual([])
-    const fresh = readExport(emptyStore(), await history(LATER))
+    const fresh = await readExport(emptyStore(), await history(LATER))
     expect(caughtUp.store.months).toEqual(fresh.store.months)
   })
 
@@ -547,7 +715,7 @@ describe('sample reader', () => {
 
   it('reports every older month when it starts with a current file', async () => {
     const { file } = await current()
-    const { gaps } = readExport(emptyStore(), file)
+    const { gaps } = await readExport(emptyStore(), file)
     expect(gaps).toEqual(file.months.flatMap(({ month, included }) => (included ? [] : [month])).sort())
     // Months without events are listed too, so none can go missing unnoticed
     expect(file.months).toHaveLength(11)
@@ -556,26 +724,77 @@ describe('sample reader', () => {
   it('does not let an older file replace newer months', async () => {
     const old = await history()
     await changeLater()
-    const { store } = readExport(emptyStore(), await history(LATER))
-    const again = readExport(store, old)
+    const { store } = await readExport(emptyStore(), await history(LATER))
+    const again = await readExport(store, old)
     expect(again.gaps).toEqual([])
     expect(again.store).toEqual(store)
   })
 
   it('ignores unknown fields and refuses other formats and versions', async () => {
     const { file } = await current()
-    const months = file.months.map((month) => ({ ...month, somethingNew: 1 }))
-    expect(readExport(emptyStore(), { ...file, schemaVersion: '2.9', somethingNew: {}, months }).gaps).toEqual(
-      readExport(emptyStore(), file).gaps
+    const months = await Promise.all(
+      file.months.map(async ({ contentHash: _, open, eventCount, included, ...content }) => {
+        const newer = { ...content, somethingNew: 1 }
+        return { ...newer, contentHash: await contentHash(newer), open, eventCount, included }
+      })
     )
-    expect(() => readExport(emptyStore(), { ...file, schemaVersion: '3.0' })).toThrow('version 3.0 is not supported')
-    expect(() => readExport(emptyStore(), { version: 9 })).toThrow('not a Lokfi portfolio export')
+    const newer = { ...file, schemaVersion: '2.9', somethingNew: {}, months }
+    expect((await readExport(emptyStore(), newer)).gaps).toEqual((await readExport(emptyStore(), file)).gaps)
+    await expect(readExport(emptyStore(), { ...file, schemaVersion: '3.0' })).rejects.toThrow(
+      'version 3.0 is not supported'
+    )
+    await expect(readExport(emptyStore(), { version: 9 })).rejects.toThrow('not a Lokfi portfolio export')
+  })
+
+  it('uses nothing from an inconsistent file', async () => {
+    const good = await history()
+    const { store } = await readExport(emptyStore(), good)
+    const stored = structuredClone(store)
+    const change = (edit: (file: HistoryExport) => void) => {
+      const file = structuredClone(good)
+      edit(file)
+      return file
+    }
+    const at = (file: HistoryExport, month: string) => file.months.findIndex((m) => m.month === month)
+    const broken: Array<[string, HistoryExport]> = [
+      ['2026-11 is not listed', change((file) => file.months.splice(at(file, '2026-11'), 1))],
+      ['coverage', change((file) => file.months.pop())],
+      ['listed twice', change((file) => file.months.push(file.months[0]))],
+      ['wrong number of events', change((file) => Object.assign(file.months[0], { events: [] }))],
+      ['does not match its hash', change((file) => Object.assign(file.months[0].events![0], { netAmount: 1 }))],
+      ['leaves out', change((file) => Object.assign(file.months[3], { included: false }))],
+    ]
+    const twice = change((file) => file.months[1].events!.push(file.months[0].events![0]))
+    const { contentHash: _, open, eventCount, included, ...content } = twice.months[1]
+    twice.months[1] = {
+      ...content,
+      contentHash: await contentHash(content),
+      open,
+      eventCount: eventCount + 1,
+      included,
+    } as (typeof twice.months)[number]
+    broken.push(['repeats an event', twice])
+    for (const [message, file] of broken) await expect(readExport(store, file)).rejects.toThrow(message)
+    expect(store).toEqual(stored)
+  })
+
+  it('gives the same result from the files alone, in any order', async () => {
+    const files: unknown[] = [await history(), (await current()).file]
+    await changeLater()
+    files.push((await current(LATER)).file, await history(LATER))
+    const fresh = await readExport(emptyStore(), files[3])
+    for (const order of [files, [...files].reverse()]) {
+      const { store, gaps } = await readAll(order)
+      expect(gaps).toEqual([])
+      expect(allEvents(store).length).toBe(allEvents(fresh.store).length)
+      expect(store.months).toEqual(fresh.store.months)
+    }
   })
 
   it('starts again when the codes changed', async () => {
-    const { store } = readExport(emptyStore(), await history())
+    const { store } = await readExport(emptyStore(), await history())
     await db.exportIdentity.update('portfolio', { key: 'another-key' })
-    const { store: next, gaps } = readExport(store, (await current(LATER)).file)
+    const { store: next, gaps } = await readExport(store, (await current(LATER)).file)
     expect(gaps).toContain('2026-02')
     expect(ids(next).some((id) => ids(store).includes(id))).toBe(false)
   })

@@ -1,3 +1,4 @@
+import type { BrokerageCashDetails } from '@lokfi/brokerage-core'
 import type { LokfiDatabase } from '../../db/db'
 import type {
   DbPortfolioEventOverride,
@@ -10,12 +11,13 @@ import { normalizeEvents } from '../events/normalizeEvents'
 import { type EffectiveEvent, applyOverrides } from '../events/portfolioEvents'
 import { type BalanceCheck, checkBalances } from '../events/reconcileEvents'
 import { type PortfolioExportData, portfolioExportTables, readPortfolioExportData } from '../exportPortfolio'
+import { valuePosition } from '../portfolioValuation'
 
 export interface JsonExportData extends PortfolioExportData {
   /** Worked out from the records of this same read, with the user's corrections */
   events: EffectiveEvent[]
   observations: DbPortfolioObservation[]
-  /** The recorded snapshot that holds exactly the stored holdings and cash, if there is one */
+  /** The latest snapshot, if holdings, prices, cash and cash limits are still as it recorded them */
   snapshot: DbPortfolioObservation | null
   balanceCheck: BalanceCheck | null
   strategies: DbStrategy[]
@@ -82,6 +84,7 @@ export function currentEvents(data: PortfolioExportData, overrides: DbPortfolioE
   return applyOverrides(events, links, overrides, transactions, fundDetails).events
 }
 
+/** A changed limit, such as less settled cash, counts as a change even if the balance is the same. */
 function holdsSame(
   { positions, accounts }: PortfolioExportData,
   recorded: DbPortfolioObservationPosition[],
@@ -90,14 +93,38 @@ function holdsSame(
   const same = (a: string[], b: string[]) => a.length === b.length && a.sort().join('\n') === b.sort().join('\n')
   const line = (...parts: Array<string | number | undefined | null>) =>
     JSON.stringify(parts.map((part) => part ?? null))
+  const limits = (row: BrokerageCashDetails & { netLiquidation?: number }) => [
+    row.settledCash,
+    row.availableCash,
+    row.withdrawableCash,
+    row.cashInTransit,
+    row.lockedCash,
+    row.initialMargin,
+    row.maintenanceMargin,
+    row.netLiquidation,
+  ]
+  const priced = new Set(positions.filter((p) => p.latestPrice != null).map(({ id }) => id))
   return (
     same(
-      positions.map((p) => line(p.id, p.quantity, p.marketValue)),
-      recorded.map((p) => line(p.positionId, p.quantity, p.marketValue))
+      positions.map((p) =>
+        line(p.id, p.currency, p.quantity, p.multiplier, p.marketValue, valuePosition(p), p.latestPrice)
+      ),
+      recorded.map((p) =>
+        line(
+          p.positionId,
+          p.currency,
+          p.quantity,
+          p.multiplier,
+          p.marketValue,
+          p.navValue,
+          // The snapshot works out a price that the broker left out
+          priced.has(p.positionId) ? p.price : null
+        )
+      )
     ) &&
     same(
-      accounts.map((a) => line(a.id, a.cashBalance)),
-      cash.map((c) => line(c.accountId, c.balance))
+      accounts.map((a) => line(a.id, a.cashBalance, ...limits(a))),
+      cash.map((c) => line(c.accountId, c.balance, ...limits(c)))
     )
   )
 }

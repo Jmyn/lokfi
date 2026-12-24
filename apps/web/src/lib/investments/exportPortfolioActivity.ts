@@ -614,6 +614,8 @@ export interface Distribution {
   currency: string
   gross: number
   tax: number
+  /** The dividend and the tax entries and refunds grouped with it, each with its own date */
+  entries: Array<{ recordId: string; date: string; amount: number; kind: 'dividend' | 'withholding' | 'refund' }>
 }
 
 const TAX_MATCH_WINDOW_DAYS = 7
@@ -644,7 +646,8 @@ function buildDistributions(fundDetails: BrokerageFundDetail[]): Distribution[] 
         currency: d.currency,
         gross: d.amount,
         tax: 0,
-      } satisfies Distribution,
+        entries: [{ recordId: d.id, date: d.businessDate.slice(0, 10), amount: d.amount, kind: 'dividend' }],
+      } as Distribution,
     }))
   const taxes = fundDetails
     .filter((d) => d.classifiedType === 'DIVIDEND_TAX')
@@ -673,6 +676,7 @@ function buildDistributions(fundDetails: BrokerageFundDetail[]): Distribution[] 
           currency: tax.currency,
           gross: 0,
           tax: 0,
+          entries: [],
         },
       }
       payments.push(payment)
@@ -680,6 +684,12 @@ function buildDistributions(fundDetails: BrokerageFundDetail[]): Distribution[] 
     // Tax entries are negative when withheld and positive when refunded.
     payment.distribution.tax += -tax.amount
     payment.taxed = true
+    payment.distribution.entries.push({
+      recordId: tax.id,
+      date,
+      amount: tax.amount,
+      kind: tax.amount > 0 ? 'refund' : 'withholding',
+    })
   }
   return payments.map((p) => p.distribution)
 }
@@ -785,6 +795,10 @@ export interface OpenOption {
   contract?: OccContract
   side: 'long' | 'short'
   contracts: number
+  /** Units per contract used for the amounts below */
+  multiplier: number
+  /** The broker did not give the multiplier, so the usual one is used */
+  multiplierAssumed: boolean
   costBasis: number
   mark?: number
   assignment: AssignmentNeed
@@ -837,6 +851,8 @@ export function buildOpenOptions(data: Pick<ActivityExportData, 'positions'>): O
       contract,
       side: position.quantity < 0 ? 'short' : 'long',
       contracts,
+      multiplier,
+      multiplierAssumed: position.multiplier == null,
       costBasis: position.quantity * position.avgCost * multiplier,
       mark,
       assignment,

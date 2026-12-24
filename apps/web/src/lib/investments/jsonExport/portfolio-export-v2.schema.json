@@ -3,7 +3,7 @@
   "title": "Lokfi portfolio export v2",
   "description": "null means unknown, never zero. Readers ignore fields they do not know and reject other major versions.",
   "type": "object",
-  "required": ["format", "schemaVersion", "kind", "guide", "export", "months"],
+  "required": ["format", "schemaVersion", "kind", "guide", "export", "coverage", "months"],
   "properties": {
     "format": {
       "const": "lokfi.portfolio"
@@ -38,6 +38,21 @@
           "pattern": "^ids_[0-9a-f]{24}$"
         }
       }
+    },
+    "coverage": {
+      "type": "object",
+      "required": ["from", "to"],
+      "properties": {
+        "from": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}$"
+        },
+        "to": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}$"
+        }
+      },
+      "description": "The first and last entry of months. Every month between them is listed."
     },
     "months": {
       "type": "array",
@@ -523,6 +538,7 @@
     "required": [
       "snapshot",
       "totals",
+      "reconciliation",
       "unresolved",
       "positions",
       "cash",
@@ -615,6 +631,172 @@
                 },
                 "cash": {
                   "type": "number"
+                }
+              }
+            }
+          }
+        }
+      },
+      "reconciliation": {
+        "type": "object",
+        "required": ["status", "opening", "closing", "isCurrent", "rows"],
+        "properties": {
+          "status": {
+            "enum": ["compared", "not_available"]
+          },
+          "opening": {
+            "anyOf": [
+              {
+                "type": "object",
+                "required": ["snapshotId", "capturedAt", "valuationDate", "readAt"],
+                "properties": {
+                  "snapshotId": {
+                    "type": "string",
+                    "pattern": "^snp_[0-9a-f]{24}$"
+                  },
+                  "capturedAt": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "format": "date-time"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "valuationDate": {
+                    "type": "string",
+                    "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                  },
+                  "readAt": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "closing": {
+            "anyOf": [
+              {
+                "type": "object",
+                "required": ["snapshotId", "capturedAt", "valuationDate", "readAt"],
+                "properties": {
+                  "snapshotId": {
+                    "type": "string",
+                    "pattern": "^snp_[0-9a-f]{24}$"
+                  },
+                  "capturedAt": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "format": "date-time"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "valuationDate": {
+                    "type": "string",
+                    "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                  },
+                  "readAt": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "isCurrent": {
+            "type": "boolean"
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "kind",
+                "source",
+                "segment",
+                "currency",
+                "securityKey",
+                "contract",
+                "opening",
+                "closing",
+                "knownChange",
+                "residual",
+                "status",
+                "eventIds"
+              ],
+              "properties": {
+                "kind": {
+                  "enum": ["cash", "units"]
+                },
+                "source": {
+                  "type": "string"
+                },
+                "segment": {
+                  "type": ["string", "null"]
+                },
+                "currency": {
+                  "type": ["string", "null"]
+                },
+                "securityKey": {
+                  "type": ["string", "null"]
+                },
+                "contract": {
+                  "type": ["string", "null"]
+                },
+                "opening": {
+                  "type": ["number", "null"]
+                },
+                "closing": {
+                  "type": ["number", "null"]
+                },
+                "knownChange": {
+                  "type": ["number", "null"]
+                },
+                "residual": {
+                  "type": ["number", "null"]
+                },
+                "status": {
+                  "enum": ["matches", "difference", "expired", "unknown", "not_covered"]
+                },
+                "eventIds": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^evt_[0-9a-f]{24}$"
+                  }
                 }
               }
             }
@@ -786,7 +968,18 @@
             },
             "option": {
               "type": "object",
-              "required": ["side", "contracts", "right", "strike", "expiry", "costBasis", "mark", "ifAssigned"],
+              "required": [
+                "side",
+                "contracts",
+                "right",
+                "strike",
+                "expiry",
+                "multiplier",
+                "multiplierSource",
+                "costBasis",
+                "mark",
+                "ifAssigned"
+              ],
               "properties": {
                 "side": {
                   "enum": ["long", "short"]
@@ -811,6 +1004,12 @@
                     }
                   ]
                 },
+                "multiplier": {
+                  "type": "number"
+                },
+                "multiplierSource": {
+                  "enum": ["broker", "assumed"]
+                },
                 "costBasis": {
                   "type": ["number", "null"]
                 },
@@ -819,13 +1018,14 @@
                 },
                 "ifAssigned": {
                   "type": "object",
-                  "required": ["kind", "cashRequired", "sharesMissing"],
+                  "required": ["kind", "grossCashRequired", "sharesMissing"],
                   "properties": {
                     "kind": {
                       "enum": ["put", "covered_call", "uncovered_call", "not_applicable", "unknown"]
                     },
-                    "cashRequired": {
-                      "type": ["number", "null"]
+                    "grossCashRequired": {
+                      "type": ["number", "null"],
+                      "description": "For this leg alone, before any other leg is used"
                     },
                     "sharesMissing": {
                       "type": ["number", "null"]
@@ -1117,7 +1317,8 @@
                 "encumbered",
                 "otherBrokerHeld",
                 "unassigned",
-                "available",
+                "allocationHeadroom",
+                "spendable",
                 "state"
               ],
               "properties": {
@@ -1204,8 +1405,27 @@
                 "unassigned": {
                   "type": ["number", "null"]
                 },
-                "available": {
-                  "type": ["number", "null"]
+                "allocationHeadroom": {
+                  "type": ["number", "null"],
+                  "description": "Balance left after strategies and broker holds. Not cash that can be spent."
+                },
+                "spendable": {
+                  "type": "object",
+                  "required": ["status", "atMost", "notKnown"],
+                  "properties": {
+                    "status": {
+                      "enum": ["unknown"]
+                    },
+                    "atMost": {
+                      "type": ["number", "null"]
+                    },
+                    "notKnown": {
+                      "type": "array",
+                      "items": {
+                        "enum": ["headroom", "settled", "broker_available", "withdrawable", "locked", "open_orders"]
+                      }
+                    }
+                  }
                 },
                 "state": {
                   "enum": ["ok", "too_many_units", "too_much_money", "unknown", "account_changed", "unclear"]
@@ -1287,7 +1507,7 @@
             "type": "array",
             "items": {
               "type": "object",
-              "required": ["payDate", "symbol", "currency", "grossAmount", "withholdingTax", "netAmount"],
+              "required": ["payDate", "symbol", "currency", "grossAmount", "withholdingTax", "netAmount", "entries"],
               "properties": {
                 "payDate": {
                   "type": "string",
@@ -1307,6 +1527,36 @@
                 },
                 "netAmount": {
                   "type": "number"
+                },
+                "entries": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["eventId", "date", "kind", "amount"],
+                    "properties": {
+                      "eventId": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "pattern": "^evt_[0-9a-f]{24}$"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "date": {
+                        "type": "string",
+                        "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                      },
+                      "kind": {
+                        "enum": ["dividend", "withholding", "refund"]
+                      },
+                      "amount": {
+                        "type": "number"
+                      }
+                    }
+                  }
                 }
               }
             }

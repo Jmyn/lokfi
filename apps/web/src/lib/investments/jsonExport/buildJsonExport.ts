@@ -12,6 +12,7 @@ import type { AssetRef, StrategyPlace } from '../../db/strategyRecords'
 import { tryConvertAmount } from '../../fx/convert'
 import { segmentOf } from '../events/normalizeEvents'
 import type { EffectiveEvent } from '../events/portfolioEvents'
+import type { BridgeRow } from '../events/reconcileEvents'
 import { readBasisQuality, textExportFilename } from '../exportPortfolio'
 import {
   type AssignmentNeed,
@@ -29,7 +30,7 @@ import { describeObservationIssue } from '../observations'
 import { buildAssignmentLookup, buildBucketLookup, getSecurityKey } from '../portfolioBuckets'
 import { dailyCloses, historyGaps } from '../portfolioPerformance'
 import { type ValuationIssue, countedCashRows, valuePortfolio, valuePosition } from '../portfolioValuation'
-import { allocatePortfolio, snapshotNow } from '../strategies/allocation'
+import { type CashAllocation, allocatePortfolio, snapshotNow } from '../strategies/allocation'
 import { assetKey, cashAsset, compareEntries, holdingAsset } from '../strategies/ledger'
 import { eventFinder, findOpenEvents, strategyFlows, strategyIncome } from '../strategies/strategyEvents'
 import { type CodeOf, contentHash, withCodes } from './codes'
@@ -253,6 +254,12 @@ function buildMonths(data: JsonExportData, exportedAt: Date, codeOf: CodeOf) {
 
 type BuiltMonth = ReturnType<typeof buildMonths>[number]
 
+/** The first and last month of the list, so that a reader notices a cut one */
+const coverageOf = (months: BuiltMonth[]) => ({
+  from: months[months.length - 1].content.month,
+  to: months[0].content.month,
+})
+
 async function finishMonths(months: BuiltMonth[], includeAll: boolean) {
   return Promise.all(
     months.map(async ({ content, open, recent }) => {
@@ -334,18 +341,18 @@ function buildSync(data: JsonExportData) {
 }
 
 function buildAssignment(need: AssignmentNeed) {
-  const none = { cashRequired: null, sharesMissing: null }
+  const none = { grossCashRequired: null, sharesMissing: null }
   switch (need.kind) {
     case 'long':
       return { kind: 'not_applicable', ...none }
     case 'unknown':
       return { kind: 'unknown', ...none }
     case 'put':
-      return { kind: 'put', cashRequired: known(need.cash), sharesMissing: null }
+      return { kind: 'put', grossCashRequired: known(need.cash), sharesMissing: null }
     case 'covered_call':
-      return { kind: 'covered_call', cashRequired: 0, sharesMissing: 0 }
+      return { kind: 'covered_call', grossCashRequired: 0, sharesMissing: 0 }
     case 'uncovered_call':
-      return { kind: 'uncovered_call', cashRequired: null, sharesMissing: known(need.sharesMissing) }
+      return { kind: 'uncovered_call', grossCashRequired: null, sharesMissing: known(need.sharesMissing) }
   }
 }
 
@@ -412,6 +419,8 @@ function buildCurrent(data: JsonExportData, exportedAt: Date, codeOf: CodeOf) {
             right: option.contract ? (option.contract.right === 'P' ? 'put' : 'call') : null,
             strike: known(option.contract?.strike),
             expiry: option.contract?.expiry ?? null,
+            multiplier: option.multiplier,
+            multiplierSource: option.multiplierAssumed ? 'assumed' : 'broker',
             costBasis: known(option.costBasis),
             mark: known(option.mark),
             ifAssigned: buildAssignment(option.assignment),
@@ -454,6 +463,9 @@ function buildCurrent(data: JsonExportData, exportedAt: Date, codeOf: CodeOf) {
   const allocation = allocatePortfolio(snapshotNow(positions, accounts), data.strategyEntries)
   const safeSymbol = createSafeSymbol(data)
   const summary = buildDistributionSummary(data, windows, createUsdRateLookup(data.fxRates))
+  const eventOfRecord = new Map(
+    data.events.flatMap((event) => event.records.map(({ record }) => [record.id, codeOf('evt', event.id)] as const))
+  )
   const usdRate = createDatedUsdRateLookup(data.fxRates)
   const sync = buildSync(data)
 
@@ -506,6 +518,7 @@ function buildCurrent(data: JsonExportData, exportedAt: Date, codeOf: CodeOf) {
           cash: known(row.cash),
         })),
       },
+      reconciliation: buildReconciliation(),
       unresolved: buildUnresolved(),
       positions: builtPositions,
       cash,
@@ -530,6 +543,14 @@ function buildCurrent(data: JsonExportData, exportedAt: Date, codeOf: CodeOf) {
           grossAmount: known(payment.gross),
           withholdingTax: known(payment.tax),
           netAmount: known(payment.gross - payment.tax),
+          entries: payment.entries
+            .map(({ recordId, date, amount, kind }) => ({
+              eventId: eventOfRecord.get(recordId) ?? null,
+              date,
+              kind,
+              amount: known(amount),
+            }))
+            .sort((a, b) => a.date.localeCompare(b.date) || a.kind.localeCompare(b.kind)),
         })),
         monthlyNetBySymbol: summary.bySymbol.map((row) => ({
           month: row.month,
@@ -562,6 +583,73 @@ function buildCurrent(data: JsonExportData, exportedAt: Date, codeOf: CodeOf) {
         distributionsFrom: windows.distributionsWindowStart,
       },
     },
+  }
+
+  /** What the events explain between two snapshots, and what could not be checked */
+  function buildReconciliation() {
+    if (!data.balanceCheck) return { status: 'not_available', opening: null, closing: null, isCurrent: false, rows: [] }
+    const { opening, closing, rows } = data.balanceCheck
+    const point = ({ id, capturedAt, valuationDate, sources = [] }: typeof opening) => ({
+      snapshotId: codeOf('snp', id),
+      capturedAt: capturedAt ?? null,
+      valuationDate,
+      // Brokers are read one after the other
+      readAt: Object.fromEntries(sources.map(({ source, pricedAt }) => [source, pricedAt ?? null])),
+    })
+    return {
+      status: 'compared',
+      opening: point(opening),
+      closing: point(closing),
+      isCurrent: closing.id === snapshot?.id,
+      rows: rows.map((row) => {
+        const { securityKey, contract } = instrumentOf(row)
+        return {
+          kind: row.kind,
+          source: row.source,
+          segment: row.kind === 'cash' ? (row.segType ?? 'overall') : null,
+          currency: row.kind === 'cash' ? row.label : null,
+          securityKey,
+          contract,
+          opening: known(row.opening),
+          closing: known(row.closing),
+          knownChange: known(row.change),
+          residual: row.status === 'unknown' ? null : known(row.difference),
+          status: row.status as string,
+          eventIds: [...new Set(row.eventIds)].map((id) => codeOf('evt', id)).sort(),
+        }
+      }),
+    }
+  }
+
+  function instrumentOf({ kind, source, label }: BridgeRow) {
+    if (kind === 'cash') return { securityKey: null, contract: null }
+    // A contract has no colon and comes from the holdings or fills
+    if (!label.includes(':')) return { securityKey: null, contract: label }
+    return { securityKey: safeSecurityKey(safeSymbol, source, label), contract: null }
+  }
+
+  /**
+   * Whether cash can be spent is never certain, because open orders are not synced.
+   * What is known still limits it.
+   */
+  function buildSpendable(row: CashAllocation) {
+    const rows = accounts.filter((a) => assetKey(cashAsset(a.source, a.currency, a.segType)) === assetKey(row.asset))
+    const limits = {
+      headroom: row.available,
+      settled: total(rows.map((a) => a.settledCash)),
+      broker_available: total(rows.map((a) => a.availableCash)),
+      withdrawable: total(rows.map((a) => a.withdrawableCash)),
+    }
+    const found = Object.values(limits).filter((limit) => limit !== undefined)
+    const locked = total(rows.map((a) => a.lockedCash))
+    return {
+      status: 'unknown',
+      atMost: found.length > 0 ? known(Math.max(0, Math.min(...found))) : null,
+      notKnown: [
+        ...Object.entries({ ...limits, locked }).flatMap(([name, limit]) => (limit === undefined ? [name] : [])),
+        'open_orders',
+      ],
+    }
   }
 
   function buildAllocations() {
@@ -628,7 +716,8 @@ function buildCurrent(data: JsonExportData, exportedAt: Date, codeOf: CodeOf) {
         encumbered: known(row.encumbered),
         otherBrokerHeld: known(row.otherBrokerHeld),
         unassigned: known(row.unassigned),
-        available: known(row.available),
+        allocationHeadroom: known(row.available),
+        spendable: buildSpendable(row),
         state: row.state,
       })),
       income: strategyIncome(data.strategyEntries).map((row) => ({
@@ -688,18 +777,48 @@ function buildCurrent(data: JsonExportData, exportedAt: Date, codeOf: CodeOf) {
       const age = lastSuccessAt ? `Its data is from ${lastSuccessAt.slice(0, 10)}.` : 'It has never succeeded.'
       add('sync_failed', `${source}|${category}`, `The last ${nameOf(source)} sync of ${category} failed. ${age}`)
     }
-    const { rows = [], opening } = data.balanceCheck ?? {}
-    for (const row of rows.filter(({ status }) => status === 'difference')) {
-      // A contract has no colon and comes from the holdings or fills
-      const isSafe = !row.label.includes(':') || safeSecurityKey(safeSymbol, row.source, row.label)
-      const units = isSafe ? row.label : 'a holding whose symbol is not certain'
-      const what = row.kind === 'cash' ? `${row.label} cash` : `units of ${units}`
-      const { difference = 0 } = row
+    const { rows = [], opening, closing } = data.balanceCheck ?? {}
+    if (!closing) {
+      add('no_balance_check', '', 'Events were not checked against balances. That needs two complete snapshots.')
+    } else if (closing.id !== snapshot?.id) {
       add(
-        'balance_difference',
-        [row.source, row.segType, row.kind, row.label].join('|'),
-        `${nameOf(row.source)} reports ${known(Math.abs(difference))} ${difference > 0 ? 'more' : 'less'} ${what} than the balance of ${opening?.valuationDate} plus all events since. An event may be missing or wrong.`
+        'balance_check_older',
+        '',
+        `Events were checked against balances up to ${closing.valuationDate}, not up to the holdings and cash in this file.`
       )
+    }
+    for (const row of rows) {
+      const { securityKey, contract } = instrumentOf(row)
+      const units = contract ?? securityKey ?? 'a holding whose symbol is not certain'
+      const segment = row.segType ? ` ${row.segType}` : ''
+      const what = row.kind === 'cash' ? `${row.label} cash` : `units of ${units}`
+      const about = [row.source, row.segType, row.kind, row.label].join('|')
+      const difference = known(row.difference) ?? 0
+      if (row.status === 'difference') {
+        add(
+          'balance_difference',
+          about,
+          `${nameOf(row.source)}${segment} reports ${Math.abs(difference)} ${difference > 0 ? 'more' : 'less'} ${what} than the balance of ${opening?.valuationDate} plus all events since. An event may be missing or wrong.`
+        )
+      } else if (row.status === 'unknown') {
+        add(
+          'balance_unknown',
+          about,
+          `${nameOf(row.source)}${segment} ${what} could not be checked, because a balance or the amount of an event is not known.`
+        )
+      } else if (row.status === 'not_covered') {
+        add(
+          'balance_not_covered',
+          about,
+          `${nameOf(row.source)}${segment} ${what} changed by ${known((row.closing ?? 0) - (row.opening ?? 0))}, and Lokfi does not receive the entries that would explain it.`
+        )
+      }
+    }
+    for (const { position } of [...optionOf.values()].filter(({ multiplierAssumed }) => multiplierAssumed)) {
+      const contract = position.identifier ?? position.symbol
+      add('multiplier_assumed', position.id, `Amounts of ${contract} assume 100 units per contract.`, {
+        positionIds: [codeOf('pos', position.id)],
+      })
     }
 
     // Questions about single events. Older ones are on the events in the history file.
@@ -727,6 +846,12 @@ function buildCurrent(data: JsonExportData, exportedAt: Date, codeOf: CodeOf) {
   }
 }
 
+/** Unknown as soon as one part is unknown, or without any part */
+const total = (values: Array<number | null | undefined>) =>
+  values.length === 0 || values.some((value) => value == null)
+    ? undefined
+    : values.reduce<number>((sum, value) => sum + (value ?? 0), 0)
+
 /** Unknown as soon as one part is unknown */
 const sumAll = (values: Array<number | null>) =>
   values.includes(null) ? null : known(values.reduce<number>((sum, value) => sum + (value ?? 0), 0))
@@ -753,7 +878,7 @@ export async function buildCurrentExport(data: JsonExportData, exportedAt: Date,
     head: header('current', CURRENT_GUIDE, exportedAt, codeOf),
     ...buildCurrent(data, exportedAt, codeOf),
   }))
-  return { ...head, ...sections, months: await finishMonths(months, false) }
+  return { ...head, coverage: coverageOf(months), ...sections, months: await finishMonths(months, false) }
 }
 
 /** All months in full */
@@ -762,7 +887,7 @@ export async function buildHistoryExport(data: JsonExportData, exportedAt: Date,
     head: header('history', HISTORY_GUIDE, exportedAt, codeOf),
     months: buildMonths(data, exportedAt, codeOf),
   }))
-  return { ...head, months: await finishMonths(months, true) }
+  return { ...head, coverage: coverageOf(months), months: await finishMonths(months, true) }
 }
 
 export type CurrentExport = Awaited<ReturnType<typeof buildCurrentExport>>

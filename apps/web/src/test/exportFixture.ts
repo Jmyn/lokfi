@@ -4,8 +4,10 @@
  * price and rate, overlapping cash balances, covered and uncovered calls.
  * Strings starting with "private" must never reach a file.
  */
+import type { BrokeragePosition } from '@lokfi/brokerage-core'
 import type { LokfiDatabase } from '../lib/db/db'
 import { createDefaultPortfolioBuckets } from '../lib/investments/portfolioBuckets'
+import { valuePosition } from '../lib/investments/portfolioValuation'
 
 const AT = '2026-12-24T01:00:05.000Z'
 export const EXPORTED_AT = new Date('2026-12-24T01:05:00.000Z')
@@ -236,6 +238,8 @@ export const exportFixture = {
     source,
     currency,
     securityKey: `${row.secType}:${row.symbol}`,
+    price: row.latestPrice,
+    navValue: valuePosition({ id, source, currency, ...row } as unknown as BrokeragePosition) ?? undefined,
     ...row,
   })),
   portfolioObservationCash: accounts.map(({ id, cashBalance, updatedAt: _, ...row }: Row) => ({

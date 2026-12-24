@@ -21,8 +21,10 @@ The JSON export gives another program, usually an AI agent, everything the text 
 | --- | --- |
 | `guide` | The most important reading rules, for a reader that sees only the file |
 | `export` | Export time and `idSpace` |
-| `snapshot` | The recorded snapshot of these holdings and its trading day. `null` if the holdings or cash changed since the last one. |
+| `coverage` | First and last month in `months` |
+| `snapshot` | The recorded snapshot of these holdings and its trading day. `null` if holdings, prices, cash or cash limits, such as settled cash or margin, changed since the last one. |
 | `totals` | Value, holdings and cash in USD, SGD and HKD, by the rules in `portfolio-valuation.md` |
+| `reconciliation` | Check of the events against the broker's balances between two snapshots, see below |
 | `unresolved` | Known problems. `leftOutOfTotal` marks those that make the total incomplete. |
 | `positions` | Holdings. `option` has the terms of a contract and what an assignment needs. |
 | `cash` | Balances. Only those with `countedInTotal` are part of the total. |
@@ -38,9 +40,41 @@ The JSON export gives another program, usually an AI agent, everything the text 
 
 - **`null` is unknown, never zero.** A holding without a price has `valueInTotal: null`, and `totals.complete` is `false`.
 - **Add up events only.** One trade can reach Lokfi as a fill, a cash entry and a fee entry. `netAmount` of the event is the whole effect on cash. `records` lists the entries behind it, with the same values as the lines of the text export. `distributions` regroups the same dividends and taxes.
-- **Do not add allocations to the total.** They split it. `protected`, `pending` and `encumbered` can overlap, so use `available`.
+- **Do not add allocations to the total.** They split it. `protected`, `pending` and `encumbered` can overlap, so do not add them either.
 - **`allocations.outside` is in no total.** The user typed those balances.
 - **Answers from the Review tab change events, not records.** Such an event has `correctedByUser: true`. The text export shows only the broker's values, so a corrected event can differ from it.
+
+## Cash that can be spent
+
+Lokfi cannot confirm that cash can be spent, because it does not read open orders. The file keeps the facts apart:
+
+- `cash` has the broker's own figures: `settled`, `available`, `withdrawable`, `inTransit`, `locked` and margin. `null` means that the broker did not give one, not that it is zero.
+- `allocations.cash[].allocationHeadroom` is the balance without what strategies or the broker hold. It answers "how much can I still assign?" and nothing else. The app shows it as **Available**.
+- `allocations.cash[].spendable` has `status: "unknown"`, an upper limit `atMost` and what is `notKnown`. The limit is the lowest known figure of headroom, settled, available and withdrawable cash. It does not count buying on margin or with unsettled money.
+
+## Reconciliation
+
+`reconciliation` compares two complete snapshots: opening balance plus events should give the closing balance.
+
+- `status: "not_available"` means that nothing was compared, because there are not two complete snapshots. It is not a match.
+- `opening` and `closing` name the snapshots, with the time each broker was read. If the latest snapshot is partial, the check ends at an earlier one, and `isCurrent` is `false`.
+- Each row is the cash of a segment and currency, or the units of a holding. `knownChange` adds up the events in `eventIds`, and `residual` is what they do not explain.
+
+| Row status | Meaning |
+| --- | --- |
+| `matches` | The events explain the change |
+| `difference` | They do not. An event may be missing or wrong. |
+| `expired` | The contract expired in this period |
+| `unknown` | A balance or the amount of an event is not known. `residual` is `null`. |
+| `not_covered` | Lokfi does not receive the entries of this segment |
+
+Everything except `matches` and `expired` is also in `unresolved`.
+
+## Distributions and options
+
+- A payment in `distributions` is grouped as in the text export: tax entries and refunds count under the date of their dividend. `entries` lists the real dates and links each one to its event. A refund returns tax that was withheld, so it is not new income. For cash by date, use the events.
+- `option.multiplier` is the number of units used for `costBasis`, `mark` and `ifAssigned`. `multiplierSource: "assumed"` means that the broker gave none and 100 was used.
+- `ifAssigned.grossCashRequired` is the cash that one assigned leg needs for a time. Lokfi does not recognise spreads (planned in #49), so each leg is described on its own.
 
 ## Text or JSON
 
@@ -54,7 +88,11 @@ History is exchanged in whole calendar months. `contentHash` changes when anythi
 2. Read each current file after that. Replace your copy of every month that has `included: true`.
 3. Compare the `contentHash` of every other listed month with your copy. A month that you do not have, or that differs, is a gap. Ask for a history file and leave the month out until then.
 
-`months` has no holes: a month without events is listed too. A month with `open: true` has not ended. Trading days without a complete snapshot are listed under `gaps` and never filled in.
+`months` has no holes between `coverage.from` and `coverage.to`: a month without events is listed too. Before using a file, a reader checks that, the event counts, that no event is repeated, and the hash of each included month. If anything is wrong, it uses nothing from the file.
+
+The hash is the first 32 hexadecimal digits of the SHA-256 of the month without `contentHash`, `open`, `eventCount` and `included`, as JSON with sorted keys and no spaces.
+
+A reader that keeps nothing between runs can read all its files again. `readAll` in the sample reader gives the same result in any order. A month with `open: true` has not ended. Trading days without a complete snapshot are listed under `gaps` and never filled in.
 
 The current file includes every month that reaches into the 45 days of the text export.
 
