@@ -8,6 +8,7 @@ import type { SyncProgress } from '../../lib/brokerage/sync-orchestrator'
 import { db } from '../../lib/db/db'
 import { useFxRates } from '../../lib/fx/useFxRates'
 import { loadPortfolioEvents, refreshPortfolioEvents } from '../../lib/investments/events/portfolioEvents'
+import { groupQuestions } from '../../lib/investments/events/questionGroups'
 import { ClosedPositionsTab } from './ClosedPositionsTab'
 import { CurrencySelector } from './CurrencySelector'
 import { DividendsTab } from './DividendsTab'
@@ -50,7 +51,7 @@ export function InvestmentsPage() {
 
   const portfolio = useLiveQuery(() => loadPortfolioEvents(db), [])
   const strategies = useStrategies(portfolio?.events)
-  const reviewCount = portfolio?.events.filter((event) => event.review).length ?? 0
+  const reviewCount = portfolio ? groupQuestions(portfolio.events).length : 0
 
   useEffect(() => {
     // Records saved by an older Lokfi, or restored from its backup, have no events yet.

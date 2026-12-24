@@ -136,6 +136,8 @@ export interface DbPortfolioEventOverride {
   /** The records the user looked at, so the override follows them if their IDs or the event ID change */
   records?: Array<RecordRef & { key: string }>
   note?: string
+  /** Shared by the answers given to a whole group at once, so they can be undone together */
+  batchId?: string
   createdAt: string // ISO 8601
 }
 
