@@ -22,10 +22,13 @@ export class ParserRegistry {
    * Uses the fast `detect(text)` heuristic.
    * If no parser matches, returns the fallback parser if registered.
    * @param text The raw statement text
+   * @param format Only consider registered parsers for this file type. The PDF
+   *   heuristics also match CSV text, where they lose minus signs and columns.
    * @returns The matching parser, or null if no parser matches.
    */
-  getParser(text: string): StatementParser | null {
+  getParser(text: string, format?: StatementParser['format']): StatementParser | null {
     for (const parser of this.parsers) {
+      if (format && parser.format !== format) continue
       if (parser.detect(text)) {
         return parser
       }

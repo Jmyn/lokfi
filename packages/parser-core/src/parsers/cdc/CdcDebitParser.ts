@@ -3,6 +3,7 @@ import { type DebitStatement, ParseError, type StatementParser, type Transaction
 
 export class CdcDebitParser implements StatementParser {
   readonly label = 'CDC Debit'
+  readonly format = 'csv'
   detect(text: string): boolean {
     if (!text) return false
     const firstLine = text.split('\n')[0]?.trim() || ''

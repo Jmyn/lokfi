@@ -77,6 +77,7 @@ function extractAccountNo(preHeaderRows: string[][]): string {
 
 export class GenericCsvParser implements StatementParser {
   readonly label = 'Generic CSV'
+  readonly format = 'csv'
   detect(text: string): boolean {
     if (!text) return false
     const lines = text

@@ -7,11 +7,10 @@ import { ImportPage } from './ImportPage'
 
 vi.mock('../../lib/workers/usePdfWorker', () => ({ usePdfWorker: () => ({ parsePdf: vi.fn() }) }))
 
-// Whole amounts on purpose: a CSV with decimals is picked up by the Generic PDF parser today.
 const CSV = `Date,Description,Amount
-2026-06-20,EXAMPLE CAFE,-8
-2026-06-20,EXAMPLE CAFE,-8
-2026-06-21,UNKNOWN PLACE,-3`
+2026-06-20,EXAMPLE CAFE,-8.00
+2026-06-20,EXAMPLE CAFE,-8.00
+2026-06-21,UNKNOWN PLACE,-3.50`
 
 beforeEach(async () => {
   await db.delete()
@@ -46,7 +45,7 @@ it('imports a statement, applies rules, and keeps manual categories on a second 
   expect(first.map((t) => [t.description, t.transactionValue, t.category]).sort()).toEqual([
     ['EXAMPLE CAFE', -8, 'cat_food'],
     ['EXAMPLE CAFE', -8, 'cat_food'],
-    ['UNKNOWN PLACE', -3, undefined],
+    ['UNKNOWN PLACE', -3.5, undefined],
   ])
 
   await db.transactions.update(first[0].id, { manualCategory: 'cat_custom' })

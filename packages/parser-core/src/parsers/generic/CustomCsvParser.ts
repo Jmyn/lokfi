@@ -11,6 +11,7 @@ function resolveIndex(headers: string[], ref: ColumnRef): number {
 
 export class CustomCsvParser implements StatementParser {
   readonly label: string
+  readonly format = 'csv'
 
   constructor(private profile: CustomParserProfile) {
     this.label = this.profile.name

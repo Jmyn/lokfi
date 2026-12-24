@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { ParserRegistry } from './ParserRegistry'
+import { GenericPdfParser, OcbcCreditPdfParser } from './extractors'
 import { CdcDebitParser } from './parsers/cdc/CdcDebitParser'
+import { GenericCsvParser } from './parsers/generic/GenericCsvParser'
 
 describe('ParserRegistry', () => {
   // ─── getParser() — empty registry ───────────────────────────────────────
@@ -77,6 +79,31 @@ describe('ParserRegistry', () => {
     registry.register(secondParser)
 
     expect(registry.getParser('SECOND only')).toBe(secondParser)
+  })
+
+  // ─── getParser() — file type ──────────────────────────────────────────────
+
+  describe('with a file type', () => {
+    const registry = new ParserRegistry()
+    registry.register(new OcbcCreditPdfParser())
+    registry.register(new GenericPdfParser())
+    registry.registerFallback(new GenericCsvParser())
+
+    it.each([
+      ['with decimals', ''],
+      ['that names a bank with its own PDF parser', 'OCBC Card Statement,,\n'],
+    ])('keeps signs and descriptions of a CSV %s', (_case, preamble) => {
+      const csv = `${preamble}Date,Description,Amount\n2026-06-20,EXAMPLE CAFE,-8.00\n2026-06-21,REFUND,"1,203.50"`
+      const statement = registry.getParser(csv, 'csv')!.parse(csv)
+      expect(statement.transactions).toEqual([
+        { date: '2026-06-20', description: 'EXAMPLE CAFE', transactionValue: -8 },
+        { date: '2026-06-21', description: 'REFUND', transactionValue: 1203.5 },
+      ])
+    })
+
+    it('still reads PDF text with the PDF parsers', () => {
+      expect(registry.getParser('01 Jan 2025 ATM WITHDRAWAL 100.00', 'pdf')).toBeInstanceOf(GenericPdfParser)
+    })
   })
 
   // ─── getParser() — fallback ───────────────────────────────────────────────
