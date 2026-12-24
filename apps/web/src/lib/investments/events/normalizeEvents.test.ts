@@ -367,6 +367,38 @@ describe('an option closed at price 0', () => {
     expect(questions(events)).toEqual([])
   })
 
+  const paid = (id: string, extra: Partial<BrokerageFundDetail> = {}) =>
+    bought(id, -10000, { businessDate: '2026-06-19', ...extra })
+
+  it('takes only shares in the currency of the option', () => {
+    const { events } = run(
+      [close],
+      [paid('sgd', { currency: 'SGD' }), paid('usd', { businessDate: '2026-06-22' }), later]
+    )
+    expect(get(events, 'cash:tiger_fund_usd')).toMatchObject({ quantity: 200, groupId: 'trade:tiger_c' })
+    const other = get(events, 'cash:tiger_fund_sgd')
+    expect(other?.review).toEqual([{ kind: 'no_fill' }])
+    expect(other?.quantity).toBeUndefined()
+  })
+
+  it('stays a question when two share trades fit', () => {
+    const { events } = run([close], [paid('1'), paid('2', { businessDate: '2026-06-22' }), later])
+    expect(questions(events)).toEqual(['unclear_option', 'no_fill', 'no_fill'])
+    expect(get(events, 'trade:tiger_c')).toMatchObject({ quantity: 2, netAmount: 0 })
+  })
+
+  it('stays a question when one share trade fits two options', () => {
+    const other = { ...close, id: 'tiger_d', identifier: 'AAA   260618P00050000' }
+    const { events } = run([close, other], [paid('1'), later])
+    expect(questions(events)).toEqual(['unclear_option', 'unclear_option', 'no_fill'])
+  })
+
+  it('pairs equal options with equal share trades one to one', () => {
+    const { events } = run([close, { ...close, id: 'tiger_d' }], [paid('1'), paid('2'), later])
+    expect(questions(events)).toEqual([])
+    expect(new Set(events.flatMap((e) => e.groupId ?? [])).size).toBe(2)
+  })
+
   it.each([
     ['another amount', bought('s', -9900, { businessDate: '2026-06-22' })],
     ['the other side', entry('s', 'TRADE', 10000, { symbol: 'AAA', action: 'SELL', businessDate: '2026-06-22' })],

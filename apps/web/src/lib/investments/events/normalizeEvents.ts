@@ -579,33 +579,42 @@ function joinShares({ event }: Draft, trade: Draft, strike: number, count: numbe
 
 /**
  * An option closed at price 0 expired, or was exchanged for shares. It was
- * exchanged if a share trade at the strike price fits its size exactly.
+ * exchanged if a share trade in its currency fits its strike and size exactly,
+ * and that trade fits no other option. Otherwise it is a question.
  */
 function nameZeroPriceCloses(drafts: Draft[], usedTrades: Set<Draft>): void {
-  for (const draft of drafts) {
-    const { event } = draft
-    const contract = event.secType === 'OPT' && event.price === 0 ? parseOcc(event.identifier ?? '') : undefined
-    if (!contract || !event.quantity) continue
-    const date = event.occurredAt.slice(0, 10)
-    const closesShort = event.quantity > 0
-    const count = Math.abs(event.quantity)
-    const side = (contract.right === 'P') === closesShort ? 'BUY' : 'SELL'
-    const [shares] = drafts
-      .filter(
-        (trade) =>
-          trade.event.type === side &&
-          trade.event.symbol === event.symbol &&
-          !OPTION_TYPES.has(trade.event.secType) &&
-          !usedTrades.has(trade) &&
-          daysApart(trade.event.occurredAt, date) <= POSTING_DAYS &&
-          Math.abs(sharesAt(trade, contract.strike) - count * OPTION_MULTIPLIER) < 1e-6
-      )
-      .sort((a, b) => daysApart(a.event.occurredAt, date) - daysApart(b.event.occurredAt, date))
-    if (shares) {
-      event.type = closesShort ? 'OPTION_ASSIGNMENT' : 'OPTION_EXERCISE'
-      usedTrades.add(shares)
-      joinShares(draft, shares, contract.strike, count)
-    } else if (dayNumber(date) >= dayNumber(contract.expiry) - 1) event.type = 'OPTION_EXPIRY'
+  const closes = drafts.flatMap((draft) => {
+    const { secType, price, identifier, quantity, occurredAt } = draft.event
+    const contract = secType === 'OPT' && price === 0 ? parseOcc(identifier ?? '') : undefined
+    if (!contract || !quantity) return []
+    const date = occurredAt.slice(0, 10)
+    // Equal closes are interchangeable: it does not matter which one gets which shares.
+    return [{ draft, contract, quantity, date, key: [identifier, quantity, date].join('|') }]
+  })
+  type Close = (typeof closes)[number]
+  const fits = ({ draft: { event }, contract, quantity, date }: Close, trade: Draft) =>
+    trade.event.type === ((contract.right === 'P') === quantity > 0 ? 'BUY' : 'SELL') &&
+    trade.event.symbol === event.symbol &&
+    trade.event.currency === event.currency &&
+    !OPTION_TYPES.has(trade.event.secType) &&
+    daysApart(trade.event.occurredAt, date) <= POSTING_DAYS &&
+    Math.abs(sharesAt(trade, contract.strike) - Math.abs(quantity) * OPTION_MULTIPLIER) < 1e-6
+
+  for (const key of new Set(closes.map((close) => close.key))) {
+    const equal = closes.filter((close) => close.key === key)
+    const candidates = drafts.filter((trade) => fits(equal[0], trade))
+    const isClear =
+      candidates.length <= equal.length &&
+      !closes.some((other) => other.key !== key && candidates.some((trade) => fits(other, trade)))
+    equal.forEach(({ draft, contract, quantity, date }, i) => {
+      const shares = candidates[i]
+      if (!isClear) flag(draft, { kind: 'unclear_option' })
+      else if (shares) {
+        draft.event.type = quantity > 0 ? 'OPTION_ASSIGNMENT' : 'OPTION_EXERCISE'
+        usedTrades.add(shares)
+        joinShares(draft, shares, contract.strike, Math.abs(quantity))
+      } else if (dayNumber(date) >= dayNumber(contract.expiry) - 1) draft.event.type = 'OPTION_EXPIRY'
+    })
   }
 }
 

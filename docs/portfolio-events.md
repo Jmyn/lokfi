@@ -30,7 +30,7 @@ The cash ledger is the authority on cash, and the filled orders on units.
 4. A fill and an entry that are up to five days apart or differ in amount are a question for the user. Until it is answered, only the ledger entry counts as cash.
 5. A fill without an entry gets an estimated amount. It becomes a question once the ledger covers three more days.
 6. An assignment or exercise is paired with a share trade at the strike price within three days, if exactly one contract and trade fit.
-7. An option trade at price 0 without a fee moves no cash. If a share trade within three days fits its strike and size exactly, it is an assignment or exercise. Otherwise it expired, if the contract was at its expiry.
+7. An option trade at price 0 without a fee moves no cash. If one share trade in the same currency within three days fits its strike and size exactly, it is an assignment or exercise. If several fit, or the trade also fits another option, it is a question. If none fits, it expired, provided the contract was at its expiry.
 8. Conversion legs of one day are paired if the rates agree within 2%.
 
 Entry types without a mapping in the sync are recognised by their name: interest, rebates, fees, levies, duties and withdrawals. The stored record keeps the type `UNKNOWN`, so other tabs do not change.
