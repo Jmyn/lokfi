@@ -87,6 +87,22 @@ Answers in this tab do not change the other tabs yet. Holdings, Dividends, Trans
 - Options are assumed to cover 100 shares per contract.
 - An option that expires without a broker entry is shown as **Option expired** in the balance check.
 
+### Strategies
+
+A strategy is a purpose for part of your portfolio, such as an emergency reserve or money for taxes. You create strategies and assign to them by hand. Lokfi never guesses from a symbol or a bucket. Your buckets and your portfolio total do not change.
+
+- **Holdings**: Use **Move** to assign units or a fixed amount, take them back, or pass them to another strategy. Several strategies can share one holding, and the rest stays **Unassigned**. You cannot assign more than you held on the chosen date.
+- **Cash**: Cash in a strategy is **earmarked**. You can also mark it as protected, pending or collateral. **Available** is what is left after all of that and after anything your broker locks. If you mark cash that your broker locks too, tick the box for it, so it is subtracted once.
+- **Trades and payments to assign**: When a holding in a strategy is traded or pays a dividend, choose which strategy it was for and where the money goes. The number on the tab counts these. Until you assign a sale, the holding shows that too many units are assigned.
+- **Share split**: Multiplies the units of every strategy, for example 2 for 1.
+- **Money outside Lokfi**: Balances you enter yourself. They are never part of the total or of available cash.
+- **History**: Every change with the date it counts from. **Undo** corrects a mistake, also for past dates.
+
+**Known limits**
+- You can assign from the date of your first complete snapshot onwards, not earlier.
+- Strategies are not in the portfolio export yet. Backups include them.
+- Open orders are not synced. Mark cash for them as pending yourself, and move it back if an order is cancelled.
+
 ### Currency
 
 Toggle between your preferred currency (SGD, USD, etc.) or view values in their original currency using the currency selector. All values are converted using current exchange rates.

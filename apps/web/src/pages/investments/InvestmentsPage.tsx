@@ -19,14 +19,16 @@ import { InvestmentsTransactionsTab } from './InvestmentsTransactionsTab'
 import { OverviewTab } from './OverviewTab'
 import { ReviewTab } from './ReviewTab'
 import { SignalTab } from './SignalTab'
+import { StrategiesTab } from './StrategiesTab'
 import { type CurrencyOption, getPreferredCurrency, setPreferredCurrency } from './currencyPreference'
+import { useStrategies } from './useStrategies'
 
 export function InvestmentsPage() {
   const navigate = useNavigate()
   const location = useLocation()
   const searchParams = new URLSearchParams(location.search)
   const tab = searchParams.get('tab') || 'overview'
-  const validTabs = ['overview', 'holdings', 'closed', 'transactions', 'dividends', 'signals', 'review']
+  const validTabs = ['overview', 'holdings', 'closed', 'transactions', 'dividends', 'signals', 'strategies', 'review']
   const activeTab = validTabs.includes(tab) ? tab : 'overview'
 
   const [preferredCurrency, setPreferredCurrencyState] = useState<CurrencyOption>('SGD')
@@ -48,6 +50,7 @@ export function InvestmentsPage() {
   }, [])
 
   const portfolio = useLiveQuery(() => loadPortfolioEvents(db), [])
+  const strategies = useStrategies(portfolio?.events)
   const reviewCount = portfolio ? groupQuestions(portfolio.events).length : 0
 
   useEffect(() => {
@@ -222,7 +225,11 @@ export function InvestmentsPage() {
       )}
 
       {/* Tabs */}
-      <InvestmentsTabs activeTab={activeTab} onTabChange={setTab} reviewCount={reviewCount} />
+      <InvestmentsTabs
+        activeTab={activeTab}
+        onTabChange={setTab}
+        counts={{ review: reviewCount, strategies: strategies?.open.length ?? 0 }}
+      />
 
       {/* Tab content */}
       <div className="mt-6">
@@ -260,6 +267,9 @@ export function InvestmentsPage() {
           />
         )}
         {activeTab === 'signals' && <SignalTab />}
+        {activeTab === 'strategies' && (
+          <StrategiesTab overview={strategies} preferredCurrency={preferredCurrency} fxRates={fxRates} />
+        )}
         {activeTab === 'review' && <ReviewTab portfolio={portfolio} />}
       </div>
     </div>

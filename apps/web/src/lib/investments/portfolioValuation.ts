@@ -72,20 +72,34 @@ function groupBy<T>(items: T[], key: (item: T) => string): Map<string, T[]> {
   return groups
 }
 
+/**
+ * The cash rows of one source and currency that count: its segments, or its
+ * overall balance when the segments are not complete enough to replace it.
+ */
+export function countedCashRows<T extends { segType?: string }>(
+  rows: T[],
+  balanceOf: (row: T) => number | null | undefined
+): T[] {
+  const segments = rows.filter((row) => row.segType)
+  const overall = rows.filter((row) => !row.segType)
+  // Without the securities segment the list is partial and cannot replace an overall balance.
+  const segmentsComplete =
+    segments.every((row) => isNumber(balanceOf(row))) && segments.some((row) => row.segType === 'SEC')
+  if (overall.some((row) => isNumber(balanceOf(row))) && !segmentsComplete) return overall
+  return segments.length > 0 ? segments : overall
+}
+
 /** Count one source's cash in one currency once, from its segments or its overall balance. */
 function selectCash(rows: BrokerageAccount[]): { amount: number; missing: boolean; difference: number } {
-  const segments = rows.filter((row) => row.segType)
+  const counted = countedCashRows(rows, (row) => row.cashBalance)
+  const known = counted.map((row) => row.cashBalance).filter(isNumber)
+  const amount = known.reduce((sum, cash) => sum + cash, 0)
   const overall = rows.find((row) => !row.segType)?.cashBalance
-  const known = segments.map((row) => row.cashBalance).filter(isNumber)
-  const segmentSum = known.reduce((sum, cash) => sum + cash, 0)
-  // Without the securities segment the list is partial and cannot replace an overall balance.
-  const segmentsComplete = known.length === segments.length && segments.some((row) => row.segType === 'SEC')
-
-  if (!isNumber(overall)) {
-    return { amount: segmentSum, missing: known.length === 0 || known.length < segments.length, difference: 0 }
+  return {
+    amount,
+    missing: known.length === 0 || known.length < counted.length,
+    difference: isNumber(overall) ? amount - overall : 0,
   }
-  if (!segmentsComplete) return { amount: overall, missing: false, difference: 0 }
-  return { amount: segmentSum, missing: false, difference: segmentSum - overall }
 }
 
 /** The broker's own total for a source, from its segments or its overall record. */

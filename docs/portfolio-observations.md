@@ -11,7 +11,7 @@ After each sync that brought new holdings or balances, Lokfi stores an observati
 | `portfolioObservationPositions` | Each holding: quantity, price, market value, contribution to the total, average cost and bucket |
 | `portfolioObservationCash` | Each cash balance, plus the details below |
 
-An amount that is not known is absent, never zero. A total is absent when an exchange rate for it is missing. Strategies do not exist yet (#44), so only the bucket is stored.
+An amount that is not known is absent, never zero. A total is absent when an exchange rate for it is missing. Strategies are not stored here: they are looked up by date, so a correction also applies to the past. See [portfolio-strategies.md](portfolio-strategies.md).
 
 ### Cash details
 

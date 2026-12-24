@@ -93,6 +93,13 @@ function previousTradingDay(date: string): string {
   return previous
 }
 
+/** Calendar date in New York at a moment. A value that is only a date stays as it is. */
+export function newYorkDate(at: string): string {
+  if (at.length === 10) return at
+  const parts = Object.fromEntries(newYork.formatToParts(new Date(at)).map(({ type, value }) => [type, value]))
+  return `${parts.year}-${parts.month}-${parts.day}`
+}
+
 export interface MarketSession {
   /** The trading date that prices known at this moment belong to */
   date: string

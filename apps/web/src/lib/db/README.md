@@ -8,7 +8,7 @@
 
 An older build cannot open an upgraded database. `UpgradeGate` therefore offers a backup before the first upgrade, in the format of the version the user is coming from.
 
-`portfolioHistory.ts` describes the event and observation tables. Fields without an index can be added there without a new version.
+`portfolioHistory.ts` describes the event and observation tables, and `strategyRecords.ts` the strategy tables. Fields without an index can be added there without a new version.
 
 ## Code snippet to query indexedDB
 

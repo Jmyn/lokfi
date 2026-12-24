@@ -5,17 +5,18 @@ const TABS = [
   { id: 'transactions', label: 'Transactions' },
   { id: 'dividends', label: 'Dividends' },
   { id: 'signals', label: 'Signals' },
+  { id: 'strategies', label: 'Strategies' },
   { id: 'review', label: 'Review' },
 ] as const
 
 interface InvestmentsTabsProps {
   activeTab: string
   onTabChange: (tab: string) => void
-  /** Events waiting for the user's answer */
-  reviewCount?: number
+  /** Events waiting for the user's answer, by tab */
+  counts?: Record<string, number>
 }
 
-export function InvestmentsTabs({ activeTab, onTabChange, reviewCount = 0 }: InvestmentsTabsProps) {
+export function InvestmentsTabs({ activeTab, onTabChange, counts = {} }: InvestmentsTabsProps) {
   return (
     <div className="border-b overflow-x-auto" style={{ borderColor: 'var(--border)' }}>
       <div className="flex gap-1 min-w-max">
@@ -40,12 +41,12 @@ export function InvestmentsTabs({ activeTab, onTabChange, reviewCount = 0 }: Inv
               }
             >
               {t.label}
-              {t.id === 'review' && reviewCount > 0 && (
+              {counts[t.id] > 0 && (
                 <span
                   className="ml-1.5 px-1.5 py-0.5 rounded-full text-xs text-white"
                   style={{ backgroundColor: 'var(--accent)' }}
                 >
-                  {reviewCount}
+                  {counts[t.id]}
                 </span>
               )}
             </button>
