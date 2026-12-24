@@ -267,7 +267,7 @@ function pairConversions(drafts: Draft[], sameTime: (a: string, b: string) => bo
 /** Tiger's ledger covers the securities segment only */
 const LEDGER_SEGMENT = 'SEC'
 
-function segmentOf(secType: SecurityType | undefined): string {
+export function segmentOf(secType: SecurityType | undefined): string {
   if (secType === 'FUT' || secType === 'FOP') return 'FUT'
   return secType === 'FUND' ? 'FUND' : LEDGER_SEGMENT
 }

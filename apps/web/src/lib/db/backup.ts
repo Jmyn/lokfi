@@ -36,12 +36,13 @@ const TABLES_ADDED_IN = {
     'portfolioObservationCash',
   ],
   8: ['strategies', 'strategyEntries', 'strategyOutsideBalances'],
+  9: ['exportIdentity'],
 } as const
 
 export type BackupVersion = keyof typeof TABLES_ADDED_IN
 type BackupTable = (typeof TABLES_ADDED_IN)[BackupVersion][number]
 
-export const BACKUP_VERSION = 8 satisfies BackupVersion
+export const BACKUP_VERSION = 9 satisfies BackupVersion
 
 /** Tables left out of backups on purpose: device settings, and rates that can be downloaded again */
 export const NOT_BACKED_UP = ['settings', 'fxRates']

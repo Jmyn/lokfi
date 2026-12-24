@@ -7,6 +7,9 @@ import type { FxRateRecord } from '../db/db'
  *
  * Every value is formatted explicitly from known fields; raw records, IDs and
  * free-text broker descriptions are never serialized.
+ *
+ * The `build...` functions work out the rows, which the JSON export uses too, so
+ * that both formats always agree. The `format...` functions only print them.
  */
 
 export const TRANSACTIONS_WINDOW_DAYS = 45
@@ -122,37 +125,52 @@ function unitsPerBase(record: FxRateRecord, currency: string): number | undefine
   return typeof rate === 'number' && Number.isFinite(rate) && rate > 0 ? rate : undefined
 }
 
+export interface UsdRate {
+  /** USD per one unit of the currency */
+  rate: number
+  /** The day the rate is from; absent for USD itself */
+  date?: string
+}
+
 /**
  * USD per one unit of `currency`, from locally cached daily rates: the nearest
  * cached date on or before `date`, otherwise the earliest later one.
  * Never fetches rates.
  */
-export function createUsdRateLookup(fxRates: FxRateRecord[]) {
+export function createDatedUsdRateLookup(fxRates: FxRateRecord[]) {
   const sorted = [...fxRates].sort((a, b) => a.date.localeCompare(b.date))
-  return (currency: string, date: string): number | undefined => {
-    if (currency === 'USD') return 1
-    let before: number | undefined
-    let after: number | undefined
+  return (currency: string, date: string): UsdRate | undefined => {
+    if (currency === 'USD') return { rate: 1 }
+    let before: UsdRate | undefined
+    let after: UsdRate | undefined
     for (const record of sorted) {
       const from = unitsPerBase(record, currency)
       const usd = unitsPerBase(record, 'USD')
       if (from == null || usd == null) continue
-      const rate = usd / from
-      if (record.date <= date) before = rate
-      else if (after == null) after = rate
+      const found = { rate: usd / from, date: record.date }
+      if (record.date <= date) before = found
+      else if (after == null) after = found
     }
     return before ?? after
   }
 }
 
+export function createUsdRateLookup(fxRates: FxRateRecord[]) {
+  const lookup = createDatedUsdRateLookup(fxRates)
+  return (currency: string, date: string): number | undefined => lookup(currency, date)?.rate
+}
+
+/** As printed in the text export */
+export const roundRate = (rate: number) => Number(rate.toPrecision(8))
+
 function fxCell(rate: number | undefined, currency: string): string {
   if (currency === 'USD') return ''
-  return rate == null ? UNKNOWN : amount(Number(rate.toPrecision(8)))
+  return rate == null ? UNKNOWN : amount(roundRate(rate))
 }
 
 // ── Options ─────────────────────────────────────────────────────────────────
 
-interface OccContract {
+export interface OccContract {
   root: string
   expiry: string
   right: 'C' | 'P'
@@ -176,7 +194,7 @@ function normalizeIdentifier(identifier: string): string {
   return identifier.replace(/\s+/g, ' ').trim()
 }
 
-function isOptionPosition(position: BrokeragePosition): boolean {
+export function isOptionPosition(position: BrokeragePosition): boolean {
   return OPTION_TYPES.has(position.secType ?? '') || (position.secType == null && parseOcc(position.identifier) != null)
 }
 
@@ -346,9 +364,24 @@ const TRANSACTION_HEADER = [
   'note',
 ]
 
-interface TransactionRow {
+/** One line of TRANSACTIONS. `undefined` is unknown; `null` does not apply to this type. */
+export interface TransactionRow {
+  /** The stored fill or cash entry the line comes from */
+  recordId: string
+  kind: 'fill' | 'ledger'
   sortKey: string
-  cells: Array<string | number | undefined>
+  date: string
+  source: string
+  type: string
+  symbol: string | null | undefined
+  /** Signed: positive adds units */
+  quantity: number | null | undefined
+  price: number | null | undefined
+  currency: string
+  gross: number | undefined
+  fees: number | undefined
+  net: number | undefined
+  note: string
 }
 
 function fundDetailType(detail: BrokerageFundDetail): { type: string; note: string } | undefined {
@@ -431,9 +464,18 @@ function knownInstruments(data: ActivityExportData): Set<string> {
   return known
 }
 
-function formatTransactions(data: ActivityExportData, windows: ExportWindows, usdRate: UsdRateLookup): string[] {
+/**
+ * The lines of TRANSACTIONS from `start` to `end`, newest first. `exportDate`
+ * decides which options have expired, whatever period is asked for.
+ */
+export function buildTransactionRows(
+  data: ActivityExportData,
+  exportDate: string,
+  start: string,
+  end = exportDate
+): TransactionRow[] {
   const rows: TransactionRow[] = []
-  const inWindow = (date: string) => date >= windows.transactionsWindowStart && date <= windows.exportDate
+  const inWindow = (date: string) => date >= start && date <= end
   const lifecycleEvents: LifecycleEvent[] = []
   for (const detail of data.fundDetails) {
     const kind = fundDetailType(detail)
@@ -446,12 +488,7 @@ function formatTransactions(data: ActivityExportData, windows: ExportWindows, us
       })
     }
   }
-  const optionTypes = classifyOptionFills(
-    data.brokerageTransactions,
-    data.positions,
-    lifecycleEvents,
-    windows.exportDate
-  )
+  const optionTypes = classifyOptionFills(data.brokerageTransactions, data.positions, lifecycleEvents, exportDate)
   const matchedLedgerTrades = matchLedgerTrades(data.fundDetails, data.brokerageTransactions)
   const instruments = knownInstruments(data)
 
@@ -465,28 +502,27 @@ function formatTransactions(data: ActivityExportData, windows: ExportWindows, us
     const fees = fill.commission ?? 0
     const isOption = isOptionFill(fill)
     rows.push({
+      recordId: fill.id,
+      kind: 'fill',
       sortKey: `${date}|${fill.executedAt}`,
-      cells: [
-        date,
-        fill.source,
-        option?.type ?? fill.action,
-        isOption ? (fill.identifier ?? fill.symbol) : fill.symbol,
-        raw(signedQuantity),
-        raw(fill.price),
-        fill.currency,
-        amount(gross),
-        amount(fees),
-        amount(gross == null ? undefined : gross - fees),
-        fxCell(usdRate(fill.currency, date), fill.currency),
-        [
-          fill.secType && fill.secType !== 'STK' ? fill.secType : '',
-          isOption && !fill.identifier ? `underlying ${fill.symbol}` : '',
-          option?.note,
-          multiplierNote,
-        ]
-          .filter(Boolean)
-          .join('; '),
-      ],
+      date,
+      source: fill.source,
+      type: option?.type ?? fill.action,
+      symbol: isOption ? (fill.identifier ?? fill.symbol) : fill.symbol,
+      quantity: signedQuantity,
+      price: fill.price,
+      currency: fill.currency,
+      gross,
+      fees,
+      net: gross == null ? undefined : gross - fees,
+      note: [
+        fill.secType && fill.secType !== 'STK' ? fill.secType : '',
+        isOption && !fill.identifier ? `underlying ${fill.symbol}` : '',
+        option?.note,
+        multiplierNote,
+      ]
+        .filter(Boolean)
+        .join('; '),
     })
   }
 
@@ -499,21 +535,20 @@ function formatTransactions(data: ActivityExportData, windows: ExportWindows, us
       const action = detail.action ?? (detail.amount < 0 ? 'BUY' : 'SELL')
       const quantity = detail.quantity == null ? undefined : action === 'BUY' ? detail.quantity : -detail.quantity
       rows.push({
+        recordId: detail.id,
+        kind: 'ledger',
         sortKey: `${date}|${detail.businessDate}`,
-        cells: [
-          date,
-          detail.source,
-          action,
-          detail.symbol ?? UNKNOWN,
-          raw(quantity),
-          raw(detail.price),
-          detail.currency,
-          amount(detail.amount),
-          detail.commission == null ? UNKNOWN : amount(detail.commission),
-          amount(detail.amount),
-          fxCell(usdRate(detail.currency, date), detail.currency),
-          'from cash ledger; no fill recorded',
-        ],
+        date,
+        source: detail.source,
+        type: action,
+        symbol: detail.symbol,
+        quantity,
+        price: detail.price,
+        currency: detail.currency,
+        gross: detail.amount,
+        fees: detail.commission,
+        net: detail.amount,
+        note: 'from cash ledger; no fill recorded',
       })
       continue
     }
@@ -522,42 +557,65 @@ function formatTransactions(data: ActivityExportData, windows: ExportWindows, us
     const isFee = kind.type === 'FEE' && detail.classifiedType === 'FEE'
     const net = isFee ? -Math.abs(detail.amount) : detail.amount
     rows.push({
+      recordId: detail.id,
+      kind: 'ledger',
       sortKey: `${date}|${detail.businessDate}`,
-      cells: [
-        date,
-        detail.source,
-        kind.type,
-        // Ledger symbols are parsed from free-text descriptions; keep only known instruments.
-        detail.symbol && instruments.has(`${detail.source}|${detail.symbol}`) ? detail.symbol : '',
-        '',
-        '',
-        detail.currency,
-        isFee ? '0' : amount(detail.amount),
-        isFee ? amount(Math.abs(detail.amount)) : '0',
-        amount(net),
-        fxCell(usdRate(detail.currency, date), detail.currency),
-        kind.note,
-      ],
+      date,
+      source: detail.source,
+      type: kind.type,
+      // Ledger symbols are parsed from free-text descriptions; keep only known instruments.
+      symbol: detail.symbol && instruments.has(`${detail.source}|${detail.symbol}`) ? detail.symbol : null,
+      quantity: null,
+      price: null,
+      currency: detail.currency,
+      gross: isFee ? 0 : detail.amount,
+      fees: isFee ? Math.abs(detail.amount) : 0,
+      net,
+      note: kind.note,
     })
   }
 
-  rows.sort((a, b) => b.sortKey.localeCompare(a.sortKey))
+  return rows.sort((a, b) => b.sortKey.localeCompare(a.sortKey))
+}
+
+function formatTransactions(data: ActivityExportData, windows: ExportWindows, usdRate: UsdRateLookup): string[] {
+  const rows = buildTransactionRows(data, windows.exportDate, windows.transactionsWindowStart)
+  const known = (input: number | null | undefined) => (input === null ? '' : raw(input))
   return [
     `TRANSACTIONS (${rows.length}; ${windows.transactionsWindowStart} to ${windows.exportDate}; newest first)`,
     row(TRANSACTION_HEADER),
-    ...(rows.length === 0 ? [NONE] : rows.map((r) => row(r.cells))),
+    ...(rows.length === 0
+      ? [NONE]
+      : rows.map((r) =>
+          row([
+            r.date,
+            r.source,
+            r.type,
+            r.symbol === undefined ? UNKNOWN : r.symbol,
+            known(r.quantity),
+            known(r.price),
+            r.currency,
+            amount(r.gross),
+            amount(r.fees),
+            amount(r.net),
+            fxCell(usdRate(r.currency, r.date), r.currency),
+            r.note,
+          ])
+        )),
   ]
 }
 
 // ── DISTRIBUTIONS ───────────────────────────────────────────────────────────
 
-interface Distribution {
+export interface Distribution {
   source: string
   symbol: string
   payDate: string
   currency: string
   gross: number
   tax: number
+  /** The dividend and the tax entries and refunds grouped with it, each with its own date */
+  entries: Array<{ recordId: string; date: string; amount: number; kind: 'dividend' | 'withholding' | 'refund' }>
 }
 
 const TAX_MATCH_WINDOW_DAYS = 7
@@ -588,7 +646,8 @@ function buildDistributions(fundDetails: BrokerageFundDetail[]): Distribution[] 
         currency: d.currency,
         gross: d.amount,
         tax: 0,
-      } satisfies Distribution,
+        entries: [{ recordId: d.id, date: d.businessDate.slice(0, 10), amount: d.amount, kind: 'dividend' }],
+      } as Distribution,
     }))
   const taxes = fundDetails
     .filter((d) => d.classifiedType === 'DIVIDEND_TAX')
@@ -617,6 +676,7 @@ function buildDistributions(fundDetails: BrokerageFundDetail[]): Distribution[] 
           currency: tax.currency,
           gross: 0,
           tax: 0,
+          entries: [],
         },
       }
       payments.push(payment)
@@ -624,29 +684,38 @@ function buildDistributions(fundDetails: BrokerageFundDetail[]): Distribution[] 
     // Tax entries are negative when withheld and positive when refunded.
     payment.distribution.tax += -tax.amount
     payment.taxed = true
+    payment.distribution.entries.push({
+      recordId: tax.id,
+      date,
+      amount: tax.amount,
+      kind: tax.amount > 0 ? 'refund' : 'withholding',
+    })
   }
   return payments.map((p) => p.distribution)
 }
 
 const DISTRIBUTION_HEADER = ['pay_date', 'symbol', 'gross_amount', 'withholding_tax', 'net_amount', 'currency']
 
-function formatDistributions(data: ActivityExportData, windows: ExportWindows, usdRate: UsdRateLookup): string[] {
-  const distributions = buildDistributions(data.fundDetails)
+export interface DistributionSummary {
+  /** Newest first */
+  payments: Distribution[]
+  bySymbol: Array<{ month: string; symbol: string; currency: string; net: number }>
+  /** `unconverted` lists currencies left out of `usd` for want of a rate */
+  byMonth: Array<{ month: string; usd: number; unconverted: string[] }>
+}
+
+export function buildDistributionSummary(
+  data: ActivityExportData,
+  windows: ExportWindows,
+  usdRate: UsdRateLookup
+): DistributionSummary {
+  const payments = buildDistributions(data.fundDetails)
     .filter((d) => d.payDate >= windows.distributionsWindowStart && d.payDate <= windows.exportDate)
     .sort((a, b) => b.payDate.localeCompare(a.payDate) || a.symbol.localeCompare(b.symbol) || b.gross - a.gross)
 
-  const lines = [
-    `DISTRIBUTIONS (${distributions.length}; ${windows.distributionsWindowStart} to ${windows.exportDate}; newest first)`,
-    row(DISTRIBUTION_HEADER),
-  ]
-  if (distributions.length === 0) lines.push(NONE)
-  for (const d of distributions) {
-    lines.push(row([d.payDate, d.symbol, amount(d.gross), amount(d.tax), amount(d.gross - d.tax), d.currency]))
-  }
-
   const bySymbolMonth = new Map<string, { month: string; symbol: string; currency: string; net: number }>()
   const byMonth = new Map<string, { usd: number; unconverted: Set<string> }>()
-  for (const d of distributions) {
+  for (const d of payments) {
     const month = d.payDate.slice(0, 7)
     const net = d.gross - d.tax
     const key = `${month}|${d.symbol}|${d.currency}`
@@ -661,31 +730,42 @@ function formatDistributions(data: ActivityExportData, windows: ExportWindows, u
     byMonth.set(month, monthTotal)
   }
 
-  lines.push(
+  return {
+    payments,
+    bySymbol: [...bySymbolMonth.values()].sort(
+      (a, b) =>
+        b.month.localeCompare(a.month) || a.symbol.localeCompare(b.symbol) || a.currency.localeCompare(b.currency)
+    ),
+    byMonth: [...byMonth.entries()]
+      .sort(([a], [b]) => b.localeCompare(a))
+      .map(([month, { usd, unconverted }]) => ({ month, usd, unconverted: [...unconverted].sort() })),
+  }
+}
+
+function formatDistributions(data: ActivityExportData, windows: ExportWindows, usdRate: UsdRateLookup): string[] {
+  const { payments, bySymbol, byMonth } = buildDistributionSummary(data, windows, usdRate)
+  const orNone = (rows: string[]) => (rows.length === 0 ? [NONE] : rows)
+  return [
+    `DISTRIBUTIONS (${payments.length}; ${windows.distributionsWindowStart} to ${windows.exportDate}; newest first)`,
+    row(DISTRIBUTION_HEADER),
+    ...orNone(
+      payments.map((d) =>
+        row([d.payDate, d.symbol, amount(d.gross), amount(d.tax), amount(d.gross - d.tax), d.currency])
+      )
+    ),
     '',
     'DISTRIBUTIONS MONTHLY NET BY SYMBOL (newest first)',
-    row(['month', 'symbol', 'currency', 'net_amount'])
-  )
-  if (bySymbolMonth.size === 0) lines.push(NONE)
-  for (const total of [...bySymbolMonth.values()].sort(
-    (a, b) => b.month.localeCompare(a.month) || a.symbol.localeCompare(b.symbol) || a.currency.localeCompare(b.currency)
-  )) {
-    lines.push(row([total.month, total.symbol, total.currency, amount(total.net)]))
-  }
-
-  lines.push('', 'DISTRIBUTIONS MONTHLY PORTFOLIO TOTAL (USD, newest first)', row(['month', 'net_amount_usd', 'note']))
-  if (byMonth.size === 0) lines.push(NONE)
-  for (const [month, total] of [...byMonth.entries()].sort(([a], [b]) => b.localeCompare(a))) {
-    const unconverted = [...total.unconverted].sort()
-    lines.push(
-      row([
-        month,
-        amount(total.usd),
-        unconverted.length ? `excludes ${unconverted.join(', ')} (no cached FX rate)` : '',
-      ])
-    )
-  }
-  return lines
+    row(['month', 'symbol', 'currency', 'net_amount']),
+    ...orNone(bySymbol.map((total) => row([total.month, total.symbol, total.currency, amount(total.net)]))),
+    '',
+    'DISTRIBUTIONS MONTHLY PORTFOLIO TOTAL (USD, newest first)',
+    row(['month', 'net_amount_usd', 'note']),
+    ...orNone(
+      byMonth.map(({ month, usd, unconverted }) =>
+        row([month, amount(usd), unconverted.length ? `excludes ${unconverted.join(', ')} (no cached FX rate)` : ''])
+      )
+    ),
+  ]
 }
 
 // ── OPEN OPTIONS ────────────────────────────────────────────────────────────
@@ -701,7 +781,31 @@ const OPEN_OPTIONS_HEADER = [
   'cash_required_if_assigned',
 ]
 
-function formatOpenOptions(data: ActivityExportData, windows: ExportWindows): string[] {
+/** What happens to a short option when it is assigned */
+export type AssignmentNeed =
+  | { kind: 'long' }
+  /** The contract is not recorded */
+  | { kind: 'unknown' }
+  | { kind: 'put'; cash: number }
+  | { kind: 'covered_call' }
+  | { kind: 'uncovered_call'; sharesMissing: number }
+
+export interface OpenOption {
+  position: BrokeragePosition
+  contract?: OccContract
+  side: 'long' | 'short'
+  contracts: number
+  /** Units per contract used for the amounts below */
+  multiplier: number
+  /** The broker did not give the multiplier, so the usual one is used */
+  multiplierAssumed: boolean
+  costBasis: number
+  mark?: number
+  assignment: AssignmentNeed
+}
+
+/** Open option positions, the first to expire first. */
+export function buildOpenOptions(data: Pick<ActivityExportData, 'positions'>): OpenOption[] {
   const options = data.positions
     .filter((p) => isOptionPosition(p) && p.quantity !== 0)
     .map((position) => ({ position, contract: parseOcc(position.identifier) }))
@@ -720,47 +824,77 @@ function formatOpenOptions(data: ActivityExportData, windows: ExportWindows): st
     }
   }
 
-  const lines = [`OPEN OPTIONS (${options.length}; as of ${windows.exportDate})`, row(OPEN_OPTIONS_HEADER)]
-  if (options.length === 0) lines.push(NONE)
-  for (const { position, contract } of options) {
+  return options.map(({ position, contract }): OpenOption => {
     const contracts = Math.abs(position.quantity)
     const multiplier = position.multiplier ?? DEFAULT_OPTION_MULTIPLIER
-    const short = position.quantity < 0
     const mark =
       position.marketValue == null || !Number.isFinite(position.marketValue)
         ? undefined
         : Math.abs(position.marketValue) / (contracts * multiplier)
 
-    let cashRequired: string
-    if (!short) cashRequired = 'n/a (long)'
-    else if (!contract) cashRequired = UNKNOWN
-    else if (contract.right === 'P') cashRequired = amount(contract.strike * contracts * multiplier)
+    let assignment: AssignmentNeed
+    if (position.quantity > 0) assignment = { kind: 'long' }
+    else if (!contract) assignment = { kind: 'unknown' }
+    else if (contract.right === 'P') assignment = { kind: 'put', cash: contract.strike * contracts * multiplier }
     else {
       const underlying = contract.root || position.symbol
       const key = `${position.source}|${underlying}`
       const needed = contracts * multiplier
       const available = coverShares.get(key) ?? 0
       coverShares.set(key, Math.max(0, available - needed))
-      cashRequired =
-        available >= needed
-          ? '0 (covered call; delivers shares)'
-          : `${UNKNOWN} (call short ${needed - available} shares at assignment)`
+      assignment =
+        available >= needed ? { kind: 'covered_call' } : { kind: 'uncovered_call', sharesMissing: needed - available }
     }
 
-    lines.push(
-      row([
-        position.identifier ?? position.symbol,
-        short ? 'short' : 'long',
-        raw(contracts),
-        contract ? raw(contract.strike) : UNKNOWN,
-        contract?.expiry ?? UNKNOWN,
-        amount(position.quantity * position.avgCost * multiplier),
-        amount(mark),
-        cashRequired,
-      ])
-    )
+    return {
+      position,
+      contract,
+      side: position.quantity < 0 ? 'short' : 'long',
+      contracts,
+      multiplier,
+      multiplierAssumed: position.multiplier == null,
+      costBasis: position.quantity * position.avgCost * multiplier,
+      mark,
+      assignment,
+    }
+  })
+}
+
+function assignmentCell(need: AssignmentNeed): string {
+  switch (need.kind) {
+    case 'long':
+      return 'n/a (long)'
+    case 'unknown':
+      return UNKNOWN
+    case 'put':
+      return amount(need.cash)
+    case 'covered_call':
+      return '0 (covered call; delivers shares)'
+    case 'uncovered_call':
+      return `${UNKNOWN} (call short ${need.sharesMissing} shares at assignment)`
   }
-  return lines
+}
+
+function formatOpenOptions(data: ActivityExportData, windows: ExportWindows): string[] {
+  const options = buildOpenOptions(data)
+  return [
+    `OPEN OPTIONS (${options.length}; as of ${windows.exportDate})`,
+    row(OPEN_OPTIONS_HEADER),
+    ...(options.length === 0
+      ? [NONE]
+      : options.map(({ position, contract, side, contracts, costBasis, mark, assignment }) =>
+          row([
+            position.identifier ?? position.symbol,
+            side,
+            raw(contracts),
+            contract ? raw(contract.strike) : UNKNOWN,
+            contract?.expiry ?? UNKNOWN,
+            amount(costBasis),
+            amount(mark),
+            assignmentCell(assignment),
+          ])
+        )),
+  ]
 }
 
 // ── Public API ──────────────────────────────────────────────────────────────

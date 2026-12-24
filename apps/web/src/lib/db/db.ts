@@ -85,6 +85,17 @@ export interface DbPortfolioSnapshot {
 }
 
 /**
+ * The secret that turns IDs into the codes used in JSON exports. Backups carry
+ * it, so that a restored profile keeps the same codes. It is never exported.
+ */
+export interface DbExportIdentity {
+  id: 'portfolio'
+  /** 32 random bytes, hex */
+  key: string
+  createdAt: string // ISO 8601
+}
+
+/**
  * User-provided opening cost basis for a holding, keyed by security identity
  * (e.g. `CRYPTO:BTC`). Prices the unexplained opening remainder, which the
  * cost-basis engine blends with synced trades. Durable — survives syncs and
@@ -141,6 +152,9 @@ export class LokfiDatabase extends Dexie {
   strategies!: Table<DbStrategy>
   strategyEntries!: Table<DbStrategyEntry>
   strategyOutsideBalances!: Table<DbStrategyOutsideBalance>
+
+  // Key for the codes in JSON exports (v14)
+  exportIdentity!: Table<DbExportIdentity>
 
   constructor() {
     super('lokfi')
@@ -254,6 +268,11 @@ export class LokfiDatabase extends Dexie {
       strategies: 'id',
       strategyEntries: 'id, groupId, date',
       strategyOutsideBalances: 'id, strategyId',
+    })
+
+    // v14 schema (adds the key for JSON export codes). Only adds a table, like version 12.
+    this.version(14).stores({
+      exportIdentity: 'id',
     })
 
     // Seed default categories and portfolio buckets on initial DB creation

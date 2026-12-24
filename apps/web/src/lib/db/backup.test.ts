@@ -32,8 +32,8 @@ const baseV5 = {
 }
 
 describe('backup helpers', () => {
-  it('uses backup version 8 for strategies', () => {
-    expect(BACKUP_VERSION).toBe(8)
+  it('uses backup version 9 for the key of the JSON export', () => {
+    expect(BACKUP_VERSION).toBe(9)
   })
 
   it('requires portfolio bucket arrays for v4 backups', () => {

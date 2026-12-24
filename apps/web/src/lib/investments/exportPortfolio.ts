@@ -35,18 +35,28 @@ function value(input: string | number | null | undefined): string {
     .trim()
 }
 
-function basisQuality(extensions: BrokeragePositionExtension[], positionId: string): string {
+const BASIS_QUALITIES = ['ok', 'manual', 'estimated', 'incomplete'] as const
+
+/** How far the cost basis of a holding can be trusted; undefined when not recorded. */
+export function readBasisQuality(
+  extensions: BrokeragePositionExtension[],
+  positionId: string
+): (typeof BASIS_QUALITIES)[number] | undefined {
   const raw = extensions.find(
     (extension) => extension.positionId === positionId && extension.key === 'basisQuality'
   )?.value
-  if (!raw) return 'Not recorded'
+  if (!raw) return undefined
   let quality: unknown = raw
   try {
     quality = JSON.parse(raw)
   } catch {
     // Older extensions can contain plain strings.
   }
-  switch (quality) {
+  return BASIS_QUALITIES.find((known) => known === quality)
+}
+
+function basisQuality(extensions: BrokeragePositionExtension[], positionId: string): string {
+  switch (readBasisQuality(extensions, positionId)) {
     case 'ok':
       return 'Computed from recorded history'
     case 'manual':
@@ -163,58 +173,60 @@ export function formatPortfolioExport(data: PortfolioExportData, exportedAt: Dat
   return `${lines.join('\n')}\n`
 }
 
+/** The tables that `readPortfolioExportData` reads */
+export const portfolioExportTables = (database: LokfiDatabase) => [
+  database.brokeragePositions,
+  database.brokerageAccounts,
+  database.brokeragePositionExtensions,
+  database.portfolioBuckets,
+  database.portfolioBucketAssignments,
+  database.brokerageSyncLog,
+  database.brokerageTransactions,
+  database.brokerageFundDetails,
+  database.fxRates,
+]
+
 /** Read a consistent local snapshot without touching credentials, bank data, or any network API. */
-export async function createPortfolioExport(database: LokfiDatabase, exportedAt = new Date()) {
-  const data = await database.transaction(
-    'r',
-    [
-      database.brokeragePositions,
-      database.brokerageAccounts,
-      database.brokeragePositionExtensions,
-      database.portfolioBuckets,
-      database.portfolioBucketAssignments,
-      database.brokerageSyncLog,
-      database.brokerageTransactions,
-      database.brokerageFundDetails,
-      database.fxRates,
-    ],
-    async (): Promise<PortfolioExportData> => {
-      const [
-        positions,
-        accounts,
-        extensions,
-        buckets,
-        assignments,
-        syncLogs,
-        brokerageTransactions,
-        fundDetails,
-        fxRates,
-      ] = await Promise.all([
-        database.brokeragePositions.toArray(),
-        database.brokerageAccounts.toArray(),
-        database.brokeragePositionExtensions.filter((extension) => extension.key === 'basisQuality').toArray(),
-        database.portfolioBuckets.toArray(),
-        database.portfolioBucketAssignments.toArray(),
-        database.brokerageSyncLog.toArray(),
-        database.brokerageTransactions.toArray(),
-        database.brokerageFundDetails.toArray(),
-        database.fxRates.toArray(),
-      ])
-      return {
-        positions,
-        accounts,
-        extensions,
-        buckets,
-        assignments,
-        syncLogs,
-        brokerageTransactions,
-        fundDetails,
-        fxRates,
-      }
+export async function readPortfolioExportData(database: LokfiDatabase): Promise<PortfolioExportData> {
+  return database.transaction('r', portfolioExportTables(database), async (): Promise<PortfolioExportData> => {
+    const [
+      positions,
+      accounts,
+      extensions,
+      buckets,
+      assignments,
+      syncLogs,
+      brokerageTransactions,
+      fundDetails,
+      fxRates,
+    ] = await Promise.all([
+      database.brokeragePositions.toArray(),
+      database.brokerageAccounts.toArray(),
+      database.brokeragePositionExtensions.filter((extension) => extension.key === 'basisQuality').toArray(),
+      database.portfolioBuckets.toArray(),
+      database.portfolioBucketAssignments.toArray(),
+      database.brokerageSyncLog.toArray(),
+      database.brokerageTransactions.toArray(),
+      database.brokerageFundDetails.toArray(),
+      database.fxRates.toArray(),
+    ])
+    return {
+      positions,
+      accounts,
+      extensions,
+      buckets,
+      assignments,
+      syncLogs,
+      brokerageTransactions,
+      fundDetails,
+      fxRates,
     }
-  )
-  return {
-    filename: `lokfi-portfolio-${exportedAt.toISOString().slice(0, 10)}.txt`,
-    text: formatPortfolioExport(data, exportedAt),
-  }
+  })
+}
+
+export const textExportFilename = (exportedAt: Date) => `lokfi-portfolio-${exportedAt.toISOString().slice(0, 10)}.txt`
+
+export async function createPortfolioExport(database: LokfiDatabase, exportedAt = new Date()) {
+  const data = await readPortfolioExportData(database)
+  return { filename: textExportFilename(exportedAt), text: formatPortfolioExport(data, exportedAt) }
 }

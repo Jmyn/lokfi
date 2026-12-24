@@ -80,7 +80,7 @@ Brokers describe one trade in several records: the trade itself, the cash that l
 - **Answered** — Everything you confirmed or changed. **Undo** goes back to what the broker sent, and an answer for a whole group can be undone at once. Answers are kept when you sync, run a Full Sync or restore a backup, and your broker's records are never changed.
 - **Balance check** — Takes your cash and units from an earlier snapshot, adds every event since, and compares the result with what the broker reports now. An unexplained difference usually means an entry is missing or was classified wrongly. It needs two complete snapshots.
 
-Answers in this tab do not change the other tabs yet. Holdings, Dividends, Transactions and the export still show the broker's records.
+Answers in this tab do not change the other tabs yet. Holdings, Dividends, Transactions and the text export still show the broker's records. The JSON export uses your answers.
 
 **Known limits**
 - Tiger's cash entries are only available for the securities part of the account, so futures and fund cash cannot be checked.
@@ -101,8 +101,28 @@ A strategy is a purpose for part of your portfolio, such as an emergency reserve
 
 **Known limits**
 - You can assign from the date of your first complete snapshot onwards, not earlier.
-- Strategies are not in the portfolio export yet. Backups include them.
+- Strategies are in the JSON export and in backups, but not in the text export.
 - Open orders are not synced. Mark cash for them as pending yourself, and move it back if an order is cancelled.
+
+### Export
+
+**Export portfolio** at the top of the page downloads your investments as a file. Choose what you need next to the button:
+
+- **Text**: Holdings, cash, targets, recent transactions, distributions and open options in readable form.
+- **JSON for an AI agent**: Everything in the text file, plus your portfolio total, strategies, daily values and a list of known data problems. Trades and payments count once, with your answers from the Review tab.
+- **JSON history, all months**: Every trade, payment and daily value since the start.
+- **Text and JSON, same moment**: Both files with the same data. Use one of the two for an analysis, because adding them counts everything twice.
+
+**With an AI agent**
+1. Give it the history file once.
+2. After that, give it the normal JSON file whenever you want an analysis. Exports may overlap, and nothing is counted twice.
+3. If the agent says that a month is missing or has changed, export the history again.
+
+The files contain your real holdings and amounts, and the names of your buckets and strategies. They leave out account numbers, passwords and keys, broker descriptions, your notes, the names of money outside Lokfi and all bank data. Nothing is uploaded: you decide who gets a file.
+
+**Known limits**
+- The normal JSON file has at least the last 45 days of trades and payments in detail, like the text file. Older months are only listed.
+- If you restore a backup from before your first JSON export, the agent has to start again from a history file.
 
 ### Currency
 

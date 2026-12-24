@@ -1,6 +1,6 @@
 # How Lokfi values the portfolio
 
-`apps/web/src/lib/investments/portfolioValuation.ts` is the only place that adds up a portfolio. The Overview and the recorded history call it, and new exports should too. The text export has no combined total, but its lines follow the same rules.
+`apps/web/src/lib/investments/portfolioValuation.ts` is the only place that adds up a portfolio. The Overview and the recorded history call it, and so does the JSON export. The text export has no combined total, but its lines follow the same rules.
 
 ## Cash
 
