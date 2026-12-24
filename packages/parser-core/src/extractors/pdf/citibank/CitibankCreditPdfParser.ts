@@ -13,6 +13,7 @@ const TRANSACTION_DETAILS = /^(.+?)\s+(\(\s*[\d,]+\.\d{2}\s*\)|[\d,]+\.\d{2})(?:
 
 export class CitibankCreditPdfParser implements StatementParser {
   readonly label = 'Citibank Credit PDF'
+  readonly format = 'pdf'
 
   detect(text: string): boolean {
     return BANK_HEADER.test(text) && TABLE_HEADER.test(text) && /^TRANSACTIONS FOR CITI\b/im.test(text)
