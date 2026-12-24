@@ -10,7 +10,7 @@ Read events with `loadPortfolioEvents`, which applies the user's corrections. Do
 - `portfolioEvents` and `portfolioEventLinks` are derived. They are rebuilt after every sync, when `EVENT_RULES_VERSION` changes and after a restore. The save transaction of a sync marks them outdated, so an interrupted rebuild is repeated on the next visit.
 - `portfolioEventOverrides` holds the user's answers. Only the user changes these. An answer remembers the ID and content of its records, so it still applies if the broker renumbers them.
 
-An event ID comes from its main record: `trade:<record ID>` for a fill, `cash:<record ID>` for anything else. It contains broker record IDs, so an export must replace it.
+An event ID comes from its main record: `trade:<record ID>` for a fill, `cash:<record ID>` for anything else. It contains broker record IDs, so the JSON export replaces it with a code (`portfolio-json-export.md`).
 
 ## Fields
 

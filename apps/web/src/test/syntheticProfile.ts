@@ -349,6 +349,7 @@ export const syntheticProfile = {
       updatedAt: FETCHED_AT,
     },
   ],
+  exportIdentity: [{ id: 'portfolio', key: 'synthetic-key', createdAt: CREATED_AT }],
 }
 
 function fundDetail(

@@ -1,0 +1,1481 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Lokfi portfolio export v2",
+  "description": "null means unknown, never zero. Readers ignore fields they do not know and reject other major versions.",
+  "type": "object",
+  "required": ["format", "schemaVersion", "kind", "guide", "export", "months"],
+  "properties": {
+    "format": {
+      "const": "lokfi.portfolio"
+    },
+    "schemaVersion": {
+      "type": "string",
+      "pattern": "^2\\.\\d+$"
+    },
+    "kind": {
+      "enum": ["current", "history"]
+    },
+    "guide": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "export": {
+      "type": "object",
+      "required": ["exportedAt", "date", "idSpace"],
+      "properties": {
+        "exportedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "idSpace": {
+          "type": "string",
+          "pattern": "^ids_[0-9a-f]{24}$"
+        }
+      }
+    },
+    "months": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["month", "contentHash", "open", "eventCount", "included"],
+        "properties": {
+          "month": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}$"
+          },
+          "contentHash": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$",
+            "description": "First 32 hex digits of SHA-256 over the month without contentHash, open, eventCount and included, as JSON with sorted keys and no spaces"
+          },
+          "open": {
+            "type": "boolean",
+            "description": "The month is not over"
+          },
+          "eventCount": {
+            "type": "integer"
+          },
+          "included": {
+            "type": "boolean"
+          },
+          "dailyCloses": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["date", "provisional", "legacy", "total"],
+              "properties": {
+                "date": {
+                  "type": "string",
+                  "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                },
+                "provisional": {
+                  "type": "boolean",
+                  "description": "Read while the market was open, so not a closing value"
+                },
+                "legacy": {
+                  "type": "boolean",
+                  "description": "Saved by an older version under other rules. Do not compare it with the others"
+                },
+                "total": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": ["number", "null"]
+                  }
+                }
+              }
+            }
+          },
+          "gaps": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["date", "reason"],
+              "properties": {
+                "date": {
+                  "type": "string",
+                  "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                },
+                "reason": {
+                  "enum": ["not_synced", "incomplete"]
+                }
+              }
+            }
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "date",
+                "at",
+                "source",
+                "account",
+                "type",
+                "securityKey",
+                "symbol",
+                "contract",
+                "quantity",
+                "price",
+                "currency",
+                "netAmount",
+                "fees",
+                "taxes",
+                "amountSource",
+                "correctedByUser",
+                "review",
+                "records"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^evt_[0-9a-f]{24}$"
+                },
+                "date": {
+                  "type": "string",
+                  "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                  "description": "Trade date at the exchange; decides the month"
+                },
+                "at": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "source": {
+                  "type": "string"
+                },
+                "account": {
+                  "type": "string",
+                  "description": "Broker and segment, not the broker's account number"
+                },
+                "type": {
+                  "type": "string"
+                },
+                "securityKey": {
+                  "type": ["string", "null"]
+                },
+                "symbol": {
+                  "type": ["string", "null"]
+                },
+                "contract": {
+                  "type": ["string", "null"],
+                  "description": "OCC symbol of an option"
+                },
+                "quantity": {
+                  "type": ["number", "null"],
+                  "description": "Signed: positive adds units"
+                },
+                "price": {
+                  "type": ["number", "null"]
+                },
+                "currency": {
+                  "type": "string"
+                },
+                "netAmount": {
+                  "type": ["number", "null"],
+                  "description": "Signed cash effect after fees and taxes"
+                },
+                "fees": {
+                  "type": ["number", "null"],
+                  "description": "Already inside netAmount"
+                },
+                "taxes": {
+                  "type": ["number", "null"],
+                  "description": "Already inside netAmount"
+                },
+                "amountSource": {
+                  "enum": ["broker", "estimate", null]
+                },
+                "cashMoves": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["date", "amount"],
+                    "properties": {
+                      "date": {
+                        "type": "string",
+                        "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                      },
+                      "amount": {
+                        "type": "number"
+                      }
+                    }
+                  }
+                },
+                "groupId": {
+                  "type": "string",
+                  "pattern": "^grp_[0-9a-f]{24}$"
+                },
+                "conversionRate": {
+                  "type": "number"
+                },
+                "inKindValue": {
+                  "type": "number"
+                },
+                "correctedByUser": {
+                  "type": "boolean"
+                },
+                "review": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Open questions; each is also in unresolved"
+                },
+                "records": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "id",
+                      "kind",
+                      "date",
+                      "type",
+                      "symbol",
+                      "quantity",
+                      "price",
+                      "currency",
+                      "grossAmount",
+                      "fees",
+                      "netAmount",
+                      "note"
+                    ],
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "pattern": "^rec_[0-9a-f]{24}$"
+                      },
+                      "kind": {
+                        "enum": ["fill", "ledger"]
+                      },
+                      "date": {
+                        "type": "string",
+                        "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                      },
+                      "type": {
+                        "type": "string",
+                        "description": "As in the text export, e.g. BUY, OPTION_OPEN, OPTION_TRADE (open or close not known), FEE"
+                      },
+                      "symbol": {
+                        "type": ["string", "null"]
+                      },
+                      "quantity": {
+                        "type": ["number", "null"]
+                      },
+                      "price": {
+                        "type": ["number", "null"]
+                      },
+                      "currency": {
+                        "type": "string"
+                      },
+                      "grossAmount": {
+                        "type": ["number", "null"]
+                      },
+                      "fees": {
+                        "type": ["number", "null"]
+                      },
+                      "netAmount": {
+                        "type": ["number", "null"],
+                        "description": "Evidence only. Never add records to events."
+                      },
+                      "note": {
+                        "type": ["string", "null"]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "strategyEntries": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "actionId",
+                "date",
+                "at",
+                "kind",
+                "scope",
+                "asset",
+                "measure",
+                "currency",
+                "quantity",
+                "from",
+                "to",
+                "ratio",
+                "value",
+                "eventType",
+                "eventId"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^sen_[0-9a-f]{24}$"
+                },
+                "actionId": {
+                  "type": "string",
+                  "pattern": "^act_[0-9a-f]{24}$",
+                  "description": "Entries made in one step"
+                },
+                "date": {
+                  "type": "string",
+                  "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                  "description": "New York date from which it counts"
+                },
+                "at": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "kind": {
+                  "enum": ["move", "event", "split"]
+                },
+                "scope": {
+                  "enum": ["internal", "external", null],
+                  "description": "internal: transfer between strategies, zero for the portfolio. external: deposit or withdrawal. null: not a flow"
+                },
+                "asset": {
+                  "type": "object",
+                  "required": ["kind", "source", "securityKey", "contract", "segment", "currency"],
+                  "properties": {
+                    "kind": {
+                      "enum": ["holding", "cash"]
+                    },
+                    "source": {
+                      "type": "string"
+                    },
+                    "securityKey": {
+                      "type": ["string", "null"]
+                    },
+                    "contract": {
+                      "type": ["string", "null"]
+                    },
+                    "segment": {
+                      "type": ["string", "null"]
+                    },
+                    "currency": {
+                      "type": ["string", "null"]
+                    }
+                  }
+                },
+                "measure": {
+                  "enum": ["units", "amount"]
+                },
+                "currency": {
+                  "type": ["string", "null"]
+                },
+                "quantity": {
+                  "type": ["number", "null"]
+                },
+                "from": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "required": ["strategyId", "holds", "heldByBroker"],
+                      "properties": {
+                        "strategyId": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "pattern": "^str_[0-9a-f]{24}$"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "holds": {
+                          "type": "array",
+                          "items": {
+                            "enum": ["protected", "pending", "encumbered"]
+                          },
+                          "description": "Empty means earmarked"
+                        },
+                        "heldByBroker": {
+                          "type": "boolean"
+                        }
+                      }
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "null means unassigned"
+                },
+                "to": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "required": ["strategyId", "holds", "heldByBroker"],
+                      "properties": {
+                        "strategyId": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "pattern": "^str_[0-9a-f]{24}$"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "holds": {
+                          "type": "array",
+                          "items": {
+                            "enum": ["protected", "pending", "encumbered"]
+                          },
+                          "description": "Empty means earmarked"
+                        },
+                        "heldByBroker": {
+                          "type": "boolean"
+                        }
+                      }
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "null means unassigned"
+                },
+                "ratio": {
+                  "type": ["number", "null"]
+                },
+                "value": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "required": ["amount", "currency"],
+                      "properties": {
+                        "amount": {
+                          "type": "number"
+                        },
+                        "currency": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "eventType": {
+                  "type": ["string", "null"]
+                },
+                "eventId": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "pattern": "^evt_[0-9a-f]{24}$"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "In the order they apply. They say which strategy units and cash belong to and never change the portfolio total. Undone entries are left out."
+          }
+        },
+        "if": {
+          "properties": {
+            "included": {
+              "const": true
+            }
+          }
+        },
+        "then": {
+          "required": ["dailyCloses", "gaps", "events", "strategyEntries"]
+        }
+      }
+    }
+  },
+  "if": {
+    "properties": {
+      "kind": {
+        "const": "current"
+      }
+    }
+  },
+  "then": {
+    "type": "object",
+    "required": [
+      "snapshot",
+      "totals",
+      "unresolved",
+      "positions",
+      "cash",
+      "buckets",
+      "strategies",
+      "allocations",
+      "distributions",
+      "fx",
+      "sync",
+      "textExport"
+    ],
+    "properties": {
+      "snapshot": {
+        "anyOf": [
+          {
+            "type": "object",
+            "required": ["id", "capturedAt", "valuationDate", "status", "provisional"],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^snp_[0-9a-f]{24}$"
+              },
+              "capturedAt": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "format": "date-time"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "valuationDate": {
+                "type": "string",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+              },
+              "status": {
+                "enum": ["complete", "partial"]
+              },
+              "provisional": {
+                "type": "boolean"
+              }
+            }
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "totals": {
+        "type": "object",
+        "required": ["complete", "valued", "original"],
+        "properties": {
+          "complete": {
+            "type": "boolean"
+          },
+          "valued": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["currency", "total", "holdings", "cash"],
+              "properties": {
+                "currency": {
+                  "type": "string"
+                },
+                "total": {
+                  "type": ["number", "null"]
+                },
+                "holdings": {
+                  "type": ["number", "null"]
+                },
+                "cash": {
+                  "type": ["number", "null"]
+                }
+              }
+            }
+          },
+          "original": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["currency", "holdings", "cash"],
+              "properties": {
+                "currency": {
+                  "type": "string"
+                },
+                "holdings": {
+                  "type": "number"
+                },
+                "cash": {
+                  "type": "number"
+                }
+              }
+            }
+          }
+        }
+      },
+      "unresolved": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["id", "kind", "message", "leftOutOfTotal", "eventId", "month", "positionIds"],
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^iss_[0-9a-f]{24}$"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "leftOutOfTotal": {
+              "type": "boolean"
+            },
+            "eventId": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^evt_[0-9a-f]{24}$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "month": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^\\d{4}-\\d{2}$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The month the event is in"
+            },
+            "positionIds": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^pos_[0-9a-f]{24}$"
+              }
+            }
+          }
+        }
+      },
+      "positions": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "id",
+            "source",
+            "account",
+            "securityKey",
+            "symbol",
+            "name",
+            "type",
+            "contract",
+            "multiplier",
+            "currency",
+            "quantity",
+            "price",
+            "marketValue",
+            "averageCost",
+            "costBasisQuality",
+            "unrealizedPnl",
+            "unrealizedPnlPercent",
+            "valueInTotal",
+            "valueInTotalUsd",
+            "percentOfTotal",
+            "bucketId",
+            "bucket",
+            "fetchedAt"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^pos_[0-9a-f]{24}$"
+            },
+            "source": {
+              "type": "string"
+            },
+            "account": {
+              "type": "string"
+            },
+            "securityKey": {
+              "type": "string"
+            },
+            "symbol": {
+              "type": "string"
+            },
+            "name": {
+              "type": ["string", "null"]
+            },
+            "type": {
+              "type": ["string", "null"]
+            },
+            "contract": {
+              "type": ["string", "null"]
+            },
+            "multiplier": {
+              "type": ["number", "null"]
+            },
+            "currency": {
+              "type": "string"
+            },
+            "quantity": {
+              "type": "number"
+            },
+            "price": {
+              "type": ["number", "null"]
+            },
+            "marketValue": {
+              "type": ["number", "null"],
+              "description": "As the broker reported it"
+            },
+            "averageCost": {
+              "type": ["number", "null"]
+            },
+            "costBasisQuality": {
+              "enum": ["ok", "manual", "estimated", "incomplete", "not_recorded"]
+            },
+            "unrealizedPnl": {
+              "type": ["number", "null"]
+            },
+            "unrealizedPnlPercent": {
+              "type": ["number", "null"]
+            },
+            "valueInTotal": {
+              "type": ["number", "null"],
+              "description": "What the holding adds to the total, in its currency: shorts negative, futures only their open profit or loss"
+            },
+            "valueInTotalUsd": {
+              "type": ["number", "null"]
+            },
+            "percentOfTotal": {
+              "type": ["number", "null"]
+            },
+            "bucketId": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^bkt_[0-9a-f]{24}$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "bucket": {
+              "type": "string"
+            },
+            "fetchedAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "option": {
+              "type": "object",
+              "required": ["side", "contracts", "right", "strike", "expiry", "costBasis", "mark", "ifAssigned"],
+              "properties": {
+                "side": {
+                  "enum": ["long", "short"]
+                },
+                "contracts": {
+                  "type": "number"
+                },
+                "right": {
+                  "enum": ["put", "call", null]
+                },
+                "strike": {
+                  "type": ["number", "null"]
+                },
+                "expiry": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "costBasis": {
+                  "type": ["number", "null"]
+                },
+                "mark": {
+                  "type": ["number", "null"]
+                },
+                "ifAssigned": {
+                  "type": "object",
+                  "required": ["kind", "cashRequired", "sharesMissing"],
+                  "properties": {
+                    "kind": {
+                      "enum": ["put", "covered_call", "uncovered_call", "not_applicable", "unknown"]
+                    },
+                    "cashRequired": {
+                      "type": ["number", "null"]
+                    },
+                    "sharesMissing": {
+                      "type": ["number", "null"]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "cash": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "id",
+            "source",
+            "account",
+            "segment",
+            "currency",
+            "balance",
+            "countedInTotal",
+            "settled",
+            "available",
+            "withdrawable",
+            "inTransit",
+            "locked",
+            "initialMargin",
+            "maintenanceMargin",
+            "brokerTotal",
+            "fetchedAt"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^csh_[0-9a-f]{24}$"
+            },
+            "source": {
+              "type": "string"
+            },
+            "account": {
+              "type": "string"
+            },
+            "segment": {
+              "type": "string"
+            },
+            "currency": {
+              "type": "string"
+            },
+            "balance": {
+              "type": ["number", "null"]
+            },
+            "countedInTotal": {
+              "type": "boolean",
+              "description": "False when the same money is already in another row"
+            },
+            "settled": {
+              "type": ["number", "null"]
+            },
+            "available": {
+              "type": ["number", "null"]
+            },
+            "withdrawable": {
+              "type": ["number", "null"]
+            },
+            "inTransit": {
+              "type": ["number", "null"]
+            },
+            "locked": {
+              "type": ["number", "null"]
+            },
+            "initialMargin": {
+              "type": ["number", "null"]
+            },
+            "maintenanceMargin": {
+              "type": ["number", "null"]
+            },
+            "brokerTotal": {
+              "type": ["number", "null"]
+            },
+            "fetchedAt": {
+              "type": "string",
+              "format": "date-time"
+            }
+          }
+        }
+      },
+      "buckets": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["id", "name", "targetPercent", "valueUsd"],
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^bkt_[0-9a-f]{24}$"
+            },
+            "name": {
+              "type": "string"
+            },
+            "targetPercent": {
+              "type": ["number", "null"]
+            },
+            "valueUsd": {
+              "type": ["number", "null"]
+            }
+          }
+        }
+      },
+      "strategies": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["id", "name", "closedOn"],
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^str_[0-9a-f]{24}$"
+            },
+            "name": {
+              "type": "string"
+            },
+            "closedOn": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "allocations": {
+        "type": "object",
+        "required": ["values", "holdings", "cash", "income", "outside"],
+        "properties": {
+          "values": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["strategyId", "complete", "valueUsd", "original"],
+              "properties": {
+                "strategyId": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "pattern": "^str_[0-9a-f]{24}$"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "complete": {
+                  "type": "boolean"
+                },
+                "valueUsd": {
+                  "type": ["number", "null"]
+                },
+                "original": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["currency", "holdings", "cash"],
+                    "properties": {
+                      "currency": {
+                        "type": "string"
+                      },
+                      "holdings": {
+                        "type": "number"
+                      },
+                      "cash": {
+                        "type": "number"
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "description": "One row for each strategy and one with strategyId null for everything unassigned. Together they are the portfolio total."
+          },
+          "holdings": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "positionIds",
+                "asset",
+                "currency",
+                "quantity",
+                "parts",
+                "unassignedUnits",
+                "unassignedValue",
+                "state"
+              ],
+              "properties": {
+                "positionIds": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^pos_[0-9a-f]{24}$"
+                  },
+                  "description": "Empty when the holding is gone but still assigned"
+                },
+                "asset": {
+                  "type": "object",
+                  "required": ["kind", "source", "securityKey", "contract", "segment", "currency"],
+                  "properties": {
+                    "kind": {
+                      "enum": ["holding", "cash"]
+                    },
+                    "source": {
+                      "type": "string"
+                    },
+                    "securityKey": {
+                      "type": ["string", "null"]
+                    },
+                    "contract": {
+                      "type": ["string", "null"]
+                    },
+                    "segment": {
+                      "type": ["string", "null"]
+                    },
+                    "currency": {
+                      "type": ["string", "null"]
+                    }
+                  }
+                },
+                "currency": {
+                  "type": "string"
+                },
+                "quantity": {
+                  "type": "number"
+                },
+                "parts": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["strategyId", "units", "fixedAmount", "value"],
+                    "properties": {
+                      "strategyId": {
+                        "type": "string",
+                        "pattern": "^str_[0-9a-f]{24}$"
+                      },
+                      "units": {
+                        "type": "number"
+                      },
+                      "fixedAmount": {
+                        "type": "number"
+                      },
+                      "value": {
+                        "type": ["number", "null"]
+                      }
+                    }
+                  }
+                },
+                "unassignedUnits": {
+                  "type": "number"
+                },
+                "unassignedValue": {
+                  "type": ["number", "null"]
+                },
+                "state": {
+                  "enum": ["ok", "too_many_units", "too_much_money", "unknown", "account_changed", "unclear"]
+                }
+              }
+            },
+            "description": "Holdings not listed are wholly unassigned"
+          },
+          "cash": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "cashIds",
+                "asset",
+                "currency",
+                "balance",
+                "parts",
+                "assigned",
+                "earmarked",
+                "protected",
+                "pending",
+                "encumbered",
+                "otherBrokerHeld",
+                "unassigned",
+                "available",
+                "state"
+              ],
+              "properties": {
+                "cashIds": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^csh_[0-9a-f]{24}$"
+                  }
+                },
+                "asset": {
+                  "type": "object",
+                  "required": ["kind", "source", "securityKey", "contract", "segment", "currency"],
+                  "properties": {
+                    "kind": {
+                      "enum": ["holding", "cash"]
+                    },
+                    "source": {
+                      "type": "string"
+                    },
+                    "securityKey": {
+                      "type": ["string", "null"]
+                    },
+                    "contract": {
+                      "type": ["string", "null"]
+                    },
+                    "segment": {
+                      "type": ["string", "null"]
+                    },
+                    "currency": {
+                      "type": ["string", "null"]
+                    }
+                  }
+                },
+                "currency": {
+                  "type": "string"
+                },
+                "balance": {
+                  "type": ["number", "null"]
+                },
+                "parts": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["strategyId", "amount", "holds", "heldByBroker"],
+                    "properties": {
+                      "strategyId": {
+                        "type": "string",
+                        "pattern": "^str_[0-9a-f]{24}$"
+                      },
+                      "amount": {
+                        "type": "number"
+                      },
+                      "holds": {
+                        "type": "array",
+                        "items": {
+                          "enum": ["protected", "pending", "encumbered"]
+                        }
+                      },
+                      "heldByBroker": {
+                        "type": "boolean"
+                      }
+                    }
+                  }
+                },
+                "assigned": {
+                  "type": "number"
+                },
+                "earmarked": {
+                  "type": "number"
+                },
+                "protected": {
+                  "type": "number"
+                },
+                "pending": {
+                  "type": "number"
+                },
+                "encumbered": {
+                  "type": "number"
+                },
+                "otherBrokerHeld": {
+                  "type": "number"
+                },
+                "unassigned": {
+                  "type": ["number", "null"]
+                },
+                "available": {
+                  "type": ["number", "null"]
+                },
+                "state": {
+                  "enum": ["ok", "too_many_units", "too_much_money", "unknown", "account_changed", "unclear"]
+                }
+              }
+            }
+          },
+          "income": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["strategyId", "currency", "received", "paidOut", "retained"],
+              "properties": {
+                "strategyId": {
+                  "type": "string",
+                  "pattern": "^str_[0-9a-f]{24}$"
+                },
+                "currency": {
+                  "type": "string"
+                },
+                "received": {
+                  "type": "number"
+                },
+                "paidOut": {
+                  "type": "number"
+                },
+                "retained": {
+                  "type": "number"
+                }
+              }
+            },
+            "description": "Dividends and interest after tax, over all recorded time"
+          },
+          "outside": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["id", "strategyId", "currency", "amount", "asOf", "countedInTotal"],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^out_[0-9a-f]{24}$"
+                },
+                "strategyId": {
+                  "type": "string",
+                  "pattern": "^str_[0-9a-f]{24}$"
+                },
+                "currency": {
+                  "type": "string"
+                },
+                "amount": {
+                  "type": "number"
+                },
+                "asOf": {
+                  "type": "string",
+                  "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                },
+                "countedInTotal": {
+                  "const": false
+                }
+              }
+            }
+          }
+        }
+      },
+      "distributions": {
+        "type": "object",
+        "required": ["from", "to", "payments", "monthlyNetBySymbol", "monthlyNetUsd"],
+        "properties": {
+          "from": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "to": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "payments": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["payDate", "symbol", "currency", "grossAmount", "withholdingTax", "netAmount"],
+              "properties": {
+                "payDate": {
+                  "type": "string",
+                  "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                },
+                "symbol": {
+                  "type": ["string", "null"]
+                },
+                "currency": {
+                  "type": "string"
+                },
+                "grossAmount": {
+                  "type": "number"
+                },
+                "withholdingTax": {
+                  "type": "number"
+                },
+                "netAmount": {
+                  "type": "number"
+                }
+              }
+            }
+          },
+          "monthlyNetBySymbol": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["month", "symbol", "currency", "netAmount"],
+              "properties": {
+                "month": {
+                  "type": "string",
+                  "pattern": "^\\d{4}-\\d{2}$"
+                },
+                "symbol": {
+                  "type": ["string", "null"]
+                },
+                "currency": {
+                  "type": "string"
+                },
+                "netAmount": {
+                  "type": "number"
+                }
+              }
+            }
+          },
+          "monthlyNetUsd": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["month", "netAmountUsd", "currenciesLeftOut"],
+              "properties": {
+                "month": {
+                  "type": "string",
+                  "pattern": "^\\d{4}-\\d{2}$"
+                },
+                "netAmountUsd": {
+                  "type": "number"
+                },
+                "currenciesLeftOut": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "fx": {
+        "type": "object",
+        "required": ["snapshot", "toUsd"],
+        "properties": {
+          "snapshot": {
+            "anyOf": [
+              {
+                "type": "object",
+                "required": ["base", "date", "provider", "rates"],
+                "properties": {
+                  "base": {
+                    "type": "string"
+                  },
+                  "date": {
+                    "type": "string",
+                    "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                  },
+                  "provider": {
+                    "type": ["string", "null"]
+                  },
+                  "rates": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "number"
+                    }
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "toUsd": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["currency", "date", "rate", "rateDate"],
+              "properties": {
+                "currency": {
+                  "type": "string"
+                },
+                "date": {
+                  "type": "string",
+                  "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                },
+                "rate": {
+                  "type": ["number", "null"]
+                },
+                "rateDate": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "sync": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["source", "category", "status", "lastAttemptAt", "lastSuccessAt"],
+          "properties": {
+            "source": {
+              "type": "string"
+            },
+            "category": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string"
+            },
+            "lastAttemptAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "lastSuccessAt": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "textExport": {
+        "type": "object",
+        "required": ["filename", "exportedAt", "transactionsFrom", "distributionsFrom"],
+        "properties": {
+          "filename": {
+            "type": "string"
+          },
+          "exportedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "transactionsFrom": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "distributionsFrom": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          }
+        }
+      }
+    }
+  }
+}
