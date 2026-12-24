@@ -225,7 +225,10 @@ describe('answers that are incomplete', () => {
       },
     })
 
-  it('keeps the trades of a day when only the first page of it arrived', async () => {
+  it.each([
+    ['is not a list', () => ({})],
+    ['has a trade without an id', (order: object) => ({ items: [{ ...order, id: undefined }] })],
+  ])('keeps the trades of a day when the second page of it %s', async (_case, secondPage) => {
     const now = Date.now()
     const today = new Date(now).toISOString()
     await db.brokerageTransactions.bulkAdd([trade('p1', today), trade('p2', today, { price: 11 })])
@@ -244,7 +247,7 @@ describe('answers that are incomplete', () => {
     }
     const provider = tiger((method, params) => {
       if (method !== 'filled_orders') return { items: [] }
-      return params.page_token ? {} : { items: [order], nextPageToken: 'next' }
+      return params.page_token ? secondPage(order) : { items: [order], nextPageToken: 'next' }
     })
     const result = await syncSource({ db, provider, mode: 'full' })
 
@@ -280,7 +283,11 @@ describe('answers that are incomplete', () => {
     })
   })
 
-  it.each([[{}], [{ position_balances: [{}] }]])('keeps Crypto.com holdings when the answer is %j', async (balance) => {
+  it.each([
+    [{}],
+    [{ position_balances: [{}] }],
+    [{ position_balances: [{ instrument_name: 'BTC', quantity: ' ', market_value: '1' }] }],
+  ])('keeps Crypto.com holdings when the answer is %j', async (balance) => {
     const before = await pick(['brokerageAccounts'])
     const provider = Object.assign(new CdcProvider({ config: { apiKey: 'k', apiSecret: 's' } }), {
       client: { execute: async () => ({ data: [balance] }) },

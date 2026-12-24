@@ -34,6 +34,31 @@ import type {
   TigerPosition,
 } from './tiger-types'
 
+// A sync replaces stored records with the ones it fetched. A row that cannot be
+// read must therefore fail the fetch: leaving it out would delete its stored copy.
+
+function isReadablePosition(raw: TigerPosition | null): boolean {
+  return !!raw?.symbol && Number.isFinite(raw.position)
+}
+
+/** An order without fills is readable: it is not a trade and gets ignored. */
+function isReadableOrder(raw: TigerOrder | null): boolean {
+  if (!raw || !Number.isFinite(raw.filledQuantity)) return false
+  if (Number(raw.filledQuantity) <= 0) return true
+  return (
+    !!(raw.id || raw.orderId) &&
+    !!raw.symbol &&
+    !!raw.action &&
+    Number.isFinite(raw.avgFillPrice) &&
+    !!raw.latestTime &&
+    !Number.isNaN(new Date(raw.latestTime).getTime())
+  )
+}
+
+function isReadableFundDetail(raw: TigerFundDetail | null): boolean {
+  return !!raw?.id && !!raw.businessDate && Number.isFinite(raw.amount)
+}
+
 /** One record for the asset and one per segment, without those that carry no cash value */
 function adaptAssetWithSegments(asset: TigerAsset): BrokerageAccount[] {
   const hasCash = ({ cashValue }: { cashValue?: number }) => typeof cashValue === 'number'
@@ -113,6 +138,7 @@ export class TigerProvider implements BrokerageProvider {
       // so a response that is not a list must fail instead of looking empty.
       throw new Error('Tiger returned an unexpected positions response')
     }
+    if (!tigerPositions.every(isReadablePosition)) throw new Error('Tiger returned an incomplete holding')
 
     // Debug: log secType breakdown
     const byType: Record<string, number> = {}
@@ -187,6 +213,7 @@ export class TigerProvider implements BrokerageProvider {
         if (!Array.isArray(orders)) {
           throw new Error(`Tiger returned an unexpected trades response for ${label}`)
         }
+        if (!orders.every(isReadableOrder)) throw new Error(`Tiger returned an incomplete trade for ${label}`)
 
         for (const order of orders) {
           const txn = adaptOrder(order)
@@ -260,6 +287,9 @@ export class TigerProvider implements BrokerageProvider {
     if (!Array.isArray(firstPage?.items)) {
       throw new Error('Tiger returned an unexpected fund details response')
     }
+    if (firstPage.pageCount === undefined && firstPage.items.length >= FUND_DETAIL_PAGE_SIZE) {
+      throw new Error('Tiger did not say how many pages of fund details there are')
+    }
     const totalPageCount = firstPage.pageCount ?? 1
     const allRaw: TigerFundDetail[] = firstPage.items
 
@@ -291,6 +321,8 @@ export class TigerProvider implements BrokerageProvider {
         await new Promise((resolve) => setTimeout(resolve, FUND_DETAIL_PAGE_DELAY_MS))
       }
     }
+
+    if (!allRaw.every(isReadableFundDetail)) throw new Error('Tiger returned an incomplete fund detail')
 
     // Deduplicate by id — safety net in case the API returns overlapping data
     // across pages (e.g. due to data changes during pagination).

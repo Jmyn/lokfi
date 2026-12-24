@@ -70,7 +70,7 @@ export function adaptPosition(raw: TigerPosition): BrokeragePosition {
 export function adaptOrder(order: TigerOrder): BrokerageTransaction | null {
   // Use the unique record ID (order.id) as the primary identifier.
   // order.orderId may be 0 for some account types — skip it as unique key.
-  const rawId = order.id ?? order.orderId
+  const rawId = order.id || order.orderId
   if (rawId === undefined || rawId === null) return null
   const id = String(rawId)
   if (!id || id === '0') return null

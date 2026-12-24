@@ -100,8 +100,10 @@ function isOptionalEndpointUnavailable(error: unknown): boolean {
   return error instanceof CdcAuthError || error instanceof TypeError
 }
 
-function isNumeric(value: string | number | null | undefined): boolean {
-  return value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value))
+/** Whether a value is a number or a numeric string. `Number` alone would read blanks, `false` and `[]` as zero. */
+function isNumeric(value: unknown): boolean {
+  if (typeof value === 'string') return value.trim() !== '' && Number.isFinite(Number(value))
+  return typeof value === 'number' && Number.isFinite(value)
 }
 
 /** Short, log-friendly description distinguishing CORS/network from API errors */

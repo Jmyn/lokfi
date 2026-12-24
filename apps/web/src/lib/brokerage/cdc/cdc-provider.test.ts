@@ -306,19 +306,24 @@ describe('CdcProvider balances', () => {
     [{ position_balances: null }],
     [{ position_balances: [{}] }],
     [{ position_balances: [{ instrument_name: 'BTC' }] }],
-    [{ position_balances: [{ ...holding, quantity: '' }] }],
   ])('rejects %j instead of reporting holdings as sold', async (balance) => {
     await expect(answering(balance).fetchPositions()).rejects.toThrow('incomplete account balances')
     await expect(answering({ position_balances: [holding] }, balance).fetchPositions()).rejects.toThrow('incomplete')
     await expect(answering(balance).fetchAccount()).rejects.toThrow('incomplete account balances')
   })
 
-  it.each([[{ position_balances: [] }], [{ position_balances: [{ ...holding, quantity: '0' }] }]])(
-    'accepts %j as no holdings',
-    async (balance) => {
-      expect(await answering(balance).fetchPositions()).toEqual([])
-    }
-  )
+  it.each([
+    [{ position_balances: [] }],
+    [{ position_balances: [{ ...holding, quantity: '0' }] }],
+    [{ position_balances: [{ ...holding, quantity: 0 }] }],
+  ])('accepts %j as no holdings', async (balance) => {
+    expect(await answering(balance).fetchPositions()).toEqual([])
+  })
+
+  it.each(['', ' ', '\t', 'abc', false, [], null])('rejects the quantity %j', async (quantity) => {
+    const balance = { position_balances: [{ ...holding, quantity }] }
+    await expect(answering(balance).fetchPositions()).rejects.toThrow('incomplete account balances')
+  })
 
   it('rejects a missing cash balance instead of reporting zero', async () => {
     await expect(answering({ position_balances: [holding] }).fetchAccount()).rejects.toThrow('cash balance')
