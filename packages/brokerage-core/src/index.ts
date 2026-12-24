@@ -8,6 +8,7 @@
 // Types
 export type {
   BrokerageAccount,
+  BrokerageCashDetails,
   BrokerageCredentials,
   BrokerageFundDetail,
   BrokerageKlineBar,

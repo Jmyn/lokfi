@@ -260,6 +260,17 @@ export const syntheticProfile = {
     { id: 'override-1', eventId: 'event-1', changes: { fees: 2 }, note: 'example', createdAt: FETCHED_AT },
   ],
   portfolioObservations: [
+    // The two daily totals above, as converted when the app starts or a backup is restored
+    { id: 'legacy:2026-06-29', valuationDate: '2026-06-29', status: 'legacy', syncRunIds: [], nav: { SGD: 50000 } },
+    {
+      id: 'legacy:2026-06-30',
+      valuationDate: '2026-06-30',
+      status: 'legacy',
+      syncRunIds: [],
+      nav: { SGD: 50500 },
+      valuationVersion: 2,
+      legacyIncomplete: true,
+    },
     {
       id: 'observation-1',
       capturedAt: FETCHED_AT,

@@ -21,6 +21,11 @@ import { TigerProvider } from './tiger/tiger-provider'
 const realSetTimeout = globalThis.setTimeout
 vi.stubGlobal('setTimeout', (run: () => void, ms = 0) => realSetTimeout(run, ms >= 1000 ? 0 : ms))
 
+// Exchange rates are loaded for the observation after each sync
+vi.stubGlobal('fetch', async () => {
+  throw new TypeError('Failed to fetch')
+})
+
 const NOW = '2026-06-30T12:00:00.000Z'
 
 const position = (symbol: string, source = 'tiger'): BrokeragePosition => ({
@@ -211,7 +216,14 @@ describe.each(['full', 'incremental'] as const)('%s sync', (mode) => {
   it('never touches bank data, corrections, buckets, credentials or recorded history', async () => {
     const before = await pick(OWN_DATA)
     await syncSource({ db, provider: fakeBroker(), mode })
-    expect(await pick(OWN_DATA)).toEqual(before)
+    const after = await pick(OWN_DATA)
+    // The sync adds its own observation; the rows from before stay as they were.
+    for (const name of OWN_DATA) {
+      if (name.startsWith('portfolioObservation'))
+        expect(after[name], name).toEqual(expect.arrayContaining(before[name]))
+      else expect(after[name], name).toEqual(before[name])
+    }
+    expect(after.portfolioObservations).toHaveLength(before.portfolioObservations.length + 1)
   })
 
   it('discards its result when a backup was restored meanwhile', async () => {

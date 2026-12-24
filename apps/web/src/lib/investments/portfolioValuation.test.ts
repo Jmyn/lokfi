@@ -1,8 +1,8 @@
 import type { BrokerageAccount, BrokeragePosition } from '@lokfi/brokerage-core'
 import { describe, expect, it } from 'vitest'
 import { type PortfolioExportData, formatPortfolioExport } from './exportPortfolio'
+import { buildObservation } from './observations'
 import { describeValuationIssue, valuePortfolio, valuePosition } from './portfolioValuation'
-import { buildPortfolioSnapshot } from './usePortfolioSnapshot'
 
 const NOW = new Date('2026-12-23T12:00:00.000Z')
 const RATES = { SGD: 1.25, HKD: 8 }
@@ -213,8 +213,29 @@ describe('one synthetic portfolio on every surface', () => {
     const overview = value(positions, accounts)
     expect(kinds(overview)).toEqual(['missing_mark', 'missing_fx'])
 
-    const history = buildPortfolioSnapshot(positions, accounts, 'USD', RATES, NOW)
-    expect(history).toMatchObject({ totalValue: overview.total, coverage: 'incomplete', valuationVersion: 2 })
+    const at = NOW.toISOString()
+    const history = buildObservation({
+      sources: ['tiger'],
+      runs: [
+        {
+          id: 'run',
+          source: 'tiger',
+          mode: 'incremental',
+          startedAt: at,
+          finishedAt: at,
+          status: 'complete',
+          failedCategories: [],
+        },
+      ],
+      positions,
+      accounts,
+      bucketBySecurity: new Map(),
+      fx: { base: 'USD', date: '2026-12-22', rates: RATES },
+    })?.observation
+    expect(history).toMatchObject({ status: 'partial', valuationVersion: 2, subtotals: overview.subtotals })
+    expect(history?.issues?.map(({ kind }) => kind)).toEqual(expect.arrayContaining(kinds(overview)))
+    // CNH has no rate, so there is no complete total to record
+    expect(history?.nav).toEqual({})
 
     // The text export has no total, so read its lines the way its notes instruct
     const data: PortfolioExportData = {

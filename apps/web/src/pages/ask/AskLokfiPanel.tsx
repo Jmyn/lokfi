@@ -223,7 +223,7 @@ function AnswerCard({
           </p>
           <p className="text-xs text-stone-500 dark:text-stone-400">
             Balance snapshot change, including the effect of deposits and withdrawals.
-            {ignored ? ` ${ignored} incomparable snapshots excluded.` : ''}
+            {ignored ? ` ${ignored} ${ignored === 1 ? 'day' : 'days'} without a comparable snapshot excluded.` : ''}
           </p>
           <Link to="/investments" className="text-xs font-medium underline">
             Open Investments

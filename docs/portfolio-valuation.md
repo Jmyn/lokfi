@@ -1,6 +1,6 @@
 # How Lokfi values the portfolio
 
-`apps/web/src/lib/investments/portfolioValuation.ts` is the only place that adds up a portfolio. The Overview and the daily history call it, and new exports should too. The text export has no combined total, but its lines follow the same rules.
+`apps/web/src/lib/investments/portfolioValuation.ts` is the only place that adds up a portfolio. The Overview and the recorded history call it, and new exports should too. The text export has no combined total, but its lines follow the same rules.
 
 ## Cash
 
@@ -35,7 +35,7 @@ The broker comparison is skipped when the total is incomplete. Accrued interest 
 
 ## Daily history
 
-New rows carry `valuationVersion: 2` and a `coverage` of `complete` or `incomplete`. An incomplete total never replaces a complete one from the same day, and is left off the chart. Rows without a version were calculated under the old rules. They stay on the chart, but a return never spans both kinds.
+Totals over time come from observations recorded after each sync, see [portfolio-observations.md](portfolio-observations.md).
 
 ## Checking Tiger's response
 

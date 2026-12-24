@@ -118,6 +118,9 @@ export function adaptUserBalance(raw: CdcUserBalance): BrokerageAccount {
     currency: 'USD',
     cashBalance,
     netLiquidation,
+    availableCash: optionalNum(raw.total_available_balance),
+    initialMargin: optionalNum(raw.total_initial_margin),
+    maintenanceMargin: optionalNum(raw.total_maintenance_margin),
     updatedAt: new Date().toISOString(),
   }
 }

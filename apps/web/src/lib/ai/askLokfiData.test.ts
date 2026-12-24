@@ -47,14 +47,14 @@ vi.mock('../db/db', () => ({
       ],
     },
     rules: { toArray: async () => [] },
-    portfolioSnapshots: {
-      orderBy: () => ({
-        toArray: async () => [
-          { date: '2026-01-01', currency: 'SGD', totalValue: 100 },
-          { date: '2026-02-01', currency: 'USD', totalValue: 110 },
-          { date: '2026-03-01', currency: 'SGD', totalValue: 130 },
-        ],
-      }),
+    settings: { get: async () => ({ value: 'SGD' }) },
+    portfolioObservations: {
+      toArray: async () => [
+        { id: 'legacy:2025-12-01', valuationDate: '2025-12-01', status: 'legacy', nav: { SGD: 500 } },
+        { id: '1', valuationDate: '2026-01-02', status: 'complete', provisional: false, nav: { SGD: 100 } },
+        { id: '2', valuationDate: '2026-02-02', status: 'partial', provisional: false, nav: { SGD: 90 } },
+        { id: '3', valuationDate: '2026-03-02', status: 'complete', provisional: false, nav: { SGD: 130 } },
+      ],
     },
   },
 }))
@@ -378,9 +378,9 @@ describe('Ask Lokfi local operations', () => {
     expect(report.countries[0]).toMatchObject({ key: 'Japan', total: 50 })
   })
 
-  it('compares same-currency snapshots and identifies excluded snapshots', async () => {
+  it('compares complete snapshots and counts the days it leaves out', async () => {
     const report = await analysePortfolio(defaultFilters)
-    expect(report).toMatchObject({ currency: 'SGD', change: { abs: 30, pct: 30 }, ignored: 1 })
+    expect(report).toMatchObject({ currency: 'SGD', change: { abs: 30, pct: 30 }, ignored: 2 })
   })
 
   it('opens the same charges from chat or the report, and reruns from the full query after a drill-down', async () => {

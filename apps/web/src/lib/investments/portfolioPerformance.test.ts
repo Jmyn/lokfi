@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { comparableSnapshots, computeReturn, filterSnapshotsByRange } from './portfolioPerformance'
+import type { DbPortfolioObservation } from '../db/portfolioHistory'
+import {
+  closeIn,
+  comparableCloses,
+  computeReturn,
+  dailyCloses,
+  filterSnapshotsByRange,
+  historyGaps,
+} from './portfolioPerformance'
 
 const snap = (date: string, value: number) => ({ date, value })
 
@@ -78,19 +86,94 @@ describe('computeReturn', () => {
   })
 })
 
-describe('comparableSnapshots', () => {
-  const legacy = { date: '2026-12-01', totalValue: 200, currency: 'SGD' }
-  const current = {
-    date: '2026-12-02',
-    totalValue: 100,
-    currency: 'SGD',
-    valuationVersion: 2 as const,
-    coverage: 'complete' as const,
-  }
+let count = 0
+const observed = (valuationDate: string, extra: Partial<DbPortfolioObservation> = {}): DbPortfolioObservation => ({
+  id: `observation-${count++}`,
+  valuationDate,
+  capturedAt: `${valuationDate}T21:00:00.000Z`,
+  status: 'complete',
+  provisional: false,
+  syncRunIds: [],
+  nav: { USD: 100, SGD: 130 },
+  ...extra,
+})
+const legacy = (date: string): DbPortfolioObservation => ({
+  id: `legacy:${date}`,
+  valuationDate: date,
+  status: 'legacy',
+  syncRunIds: [],
+  nav: { SGD: 200 },
+})
 
-  it('never mixes older totals with current ones and skips incomplete days', () => {
-    const partial = { ...current, date: '2026-12-03', coverage: 'incomplete' as const }
-    expect(comparableSnapshots([legacy, current, partial])).toEqual([current])
-    expect(comparableSnapshots([legacy])).toEqual([legacy])
+describe('dailyCloses', () => {
+  const at = (time: string, extra: Partial<DbPortfolioObservation> = {}) =>
+    observed('2026-12-22', { capturedAt: `2026-12-${time}:00.000Z`, ...extra })
+  const morning = at('22T15:00', { provisional: true })
+  const afternoon = at('22T20:00', { provisional: true })
+  const close = at('22T22:00')
+  const nextMorning = at('23T10:00')
+  const failed = at('23T11:00', { status: 'partial' })
+  const chosen = (...rows: DbPortfolioObservation[]) => dailyCloses(rows).map(({ observation }) => observation)
+
+  it('uses the first complete observation after the close, in any order', () => {
+    const rows = [morning, afternoon, close, nextMorning, failed, legacy('2026-12-22')]
+    expect(chosen(...rows)).toEqual([close])
+    expect(chosen(...rows.reverse())).toEqual([close])
+  })
+
+  it('falls back to the last one before the close, then to an older daily total', () => {
+    expect(chosen(afternoon, morning, legacy('2026-12-22'))).toEqual([afternoon])
+    expect(chosen(morning, afternoon)).toEqual([afternoon])
+    expect(chosen(failed, legacy('2026-12-22'))).toEqual([legacy('2026-12-22')])
+  })
+
+  it('has no close for a day that is only partly known', () => {
+    expect(chosen(failed, { ...legacy('2026-12-21'), legacyIncomplete: true })).toEqual([])
+  })
+
+  it('leaves older daily totals out of comparisons', () => {
+    const closes = dailyCloses([legacy('2026-12-18'), close])
+    expect(closes).toHaveLength(2)
+    expect(comparableCloses(closes).map(({ date }) => date)).toEqual(['2026-12-22'])
+  })
+})
+
+describe('closeIn', () => {
+  it('reads the recorded amount and does not convert', () => {
+    const [close] = dailyCloses([observed('2026-12-22')])
+    expect(closeIn(close, 'SGD')).toBe(130)
+    expect(closeIn(close, 'HKD')).toBeNull()
+  })
+})
+
+describe('historyGaps', () => {
+  it('lists trading days without a close, not weekends, holidays or the day in progress', () => {
+    const rows = [
+      legacy('2026-12-01'),
+      observed('2026-12-17'),
+      observed('2026-12-21', { status: 'partial' }),
+      observed('2026-12-23'),
+    ]
+    // 25 December is a holiday; on the 28th the market is open
+    expect(historyGaps(rows, new Date('2026-12-28T16:00:00.000Z'))).toEqual([
+      { date: '2026-12-18', reason: 'not_synced' },
+      { date: '2026-12-21', reason: 'incomplete' },
+      { date: '2026-12-22', reason: 'not_synced' },
+      { date: '2026-12-24', reason: 'not_synced' },
+    ])
+  })
+
+  it('includes a day as soon as its market has closed', () => {
+    const rows = [observed('2026-12-21')]
+    const datesAt = (now: string) => historyGaps(rows, new Date(now)).map(({ date }) => date)
+    expect(datesAt('2026-12-22T20:59:00.000Z')).toEqual([])
+    expect(datesAt('2026-12-22T22:00:00.000Z')).toEqual(['2026-12-22'])
+    // Before the open on Wednesday, then during that session
+    expect(datesAt('2026-12-23T12:00:00.000Z')).toEqual(['2026-12-22'])
+    expect(datesAt('2026-12-23T16:00:00.000Z')).toEqual(['2026-12-22'])
+  })
+
+  it('reports nothing before the first observation', () => {
+    expect(historyGaps([legacy('2026-12-01')], new Date('2026-12-28T16:00:00.000Z'))).toEqual([])
   })
 })

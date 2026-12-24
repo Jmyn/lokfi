@@ -65,6 +65,8 @@ export interface FxRateRecord {
   date: string // 'YYYY-MM-DD'
   base: string
   rates: Record<string, number>
+  /** Where the rates came from; absent on rows cached by older versions */
+  provider?: string
 }
 
 export interface DbBudget {
@@ -74,6 +76,7 @@ export interface DbBudget {
   updatedAt: string
 }
 
+/** Former daily totals. No longer written; `legacyTotals.ts` turns them into observations. */
 export interface DbPortfolioSnapshot {
   date: string // YYYY-MM-DD, primary key
   totalValue: number
