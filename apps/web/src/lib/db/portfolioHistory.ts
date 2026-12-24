@@ -85,7 +85,7 @@ export interface DbPortfolioEvent {
 export type EventReviewKind =
   /** The broker's type is not known to Lokfi */
   | 'unclassified'
-  /** A fill and a cash entry that may be one trade, but whose amounts differ */
+  /** A fill and cash entries that may be one trade, but whose amounts differ. One review per entry. */
   | 'possible_same_trade'
   /** A trade whose cash entry should have arrived by now */
   | 'no_cash_entry'
@@ -102,6 +102,11 @@ export interface EventReview {
   kind: EventReviewKind
   /** The other record in question, for `possible_same_trade` */
   record?: RecordRef
+  /**
+   * For `possible_same_trade`: identical entries that complete the amount and
+   * would join the trade as well. `added` is the part that is not counted yet.
+   */
+  repeats?: { amount: number; added: number }
 }
 
 export interface RecordRef {

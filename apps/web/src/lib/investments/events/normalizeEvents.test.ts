@@ -231,6 +231,88 @@ describe('a fill and a cash entry with different amounts', () => {
   })
 })
 
+describe('a fill with several cash entries that do not add up', () => {
+  const parts = [bought('1', -400), bought('2', -300)]
+  const joined = (extra: Partial<BrokerageFundDetail> = {}) => {
+    const { events } = run(
+      [fill('1')],
+      [bought('1', -400, extra), parts[1]],
+      [
+        {
+          id: 'o',
+          eventId: 'trade:tiger_1',
+          changes: {},
+          decision: 'same_trade',
+          records: [
+            { recordTable: 'brokerageTransactions', recordId: 'tiger_1', key: '' },
+            { recordTable: 'brokerageFundDetails', recordId: 'tiger_fund_1', key: '' },
+            { recordTable: 'brokerageFundDetails', recordId: 'tiger_fund_2', key: '' },
+          ],
+          createdAt: '2026-06-20T00:00:00.000Z',
+        },
+      ]
+    )
+    return events
+  }
+
+  it('is one question about all of them', () => {
+    const { events } = run([fill('1')], parts)
+    expect(get(events, 'trade:tiger_1')?.review?.map((r) => r.record?.recordId)).toEqual([
+      'tiger_fund_1',
+      'tiger_fund_2',
+    ])
+    expect(questions(events)).toHaveLength(2)
+    expect(cashOf(events)).toBe(-700)
+  })
+
+  it('leaves out entries that would exceed its amount or could belong to another fill', () => {
+    const { events } = run([fill('1')], [bought('1', -900), bought('2', -300)])
+    expect(get(events, 'trade:tiger_1')?.review).toHaveLength(1)
+    expect(get(events, 'cash:tiger_fund_2')?.review).toEqual([{ kind: 'no_fill' }])
+
+    const two = run([fill('1'), fill('2', { quantity: 20 })], parts).events
+    expect(two.map((e) => e.review?.length ?? 0).sort()).toEqual([0, 0, 1, 1])
+  })
+
+  it('does not decide how other entries count when the user joins trades', () => {
+    const [fills, entries, answers] = [1, 2, 3].reduce(
+      ([f, e, o], i) => {
+        const on = { symbol: `S${i}`, businessDate: '2026-06-13' }
+        const records = [
+          { recordTable: 'brokerageTransactions' as const, recordId: `tiger_${i}`, key: '' },
+          { recordTable: 'brokerageFundDetails' as const, recordId: `tiger_fund_${i}`, key: '' },
+        ]
+        return [
+          [...f, fill(`${i}`, { symbol: `S${i}` })],
+          [...e, bought(`${i}`, -500, { ...on, repeatIds: [`r${i}`] })],
+          [
+            ...o,
+            {
+              id: `o${i}`,
+              eventId: `trade:tiger_${i}`,
+              changes: {},
+              decision: 'same_trade' as const,
+              records,
+              createdAt: '2026-06-20T00:00:00.000Z',
+            },
+          ],
+        ]
+      },
+      [[], [], []] as [BrokerageTransaction[], BrokerageFundDetail[], DbPortfolioEventOverride[]]
+    )
+    const { events } = run(fills, [...entries, entry('fee', 'FEE', -1, { repeatIds: ['fee2'] })], answers)
+    expect(cashOf(events)).toBe(-3001)
+    expect(questions(events)).toEqual(['repeated_entry'])
+  })
+
+  it('stays joined, and takes a repeat found later only if that completes the amount', () => {
+    expect(joined()).toMatchObject([{ quantity: 10, netAmount: -700 }])
+    expect(cashOf(joined({ repeatIds: ['tiger_fund_1b'] }))).toBe(-700)
+    const { events } = run([fill('1')], [bought('1', -350, { repeatIds: ['x'] }), parts[1]])
+    expect(events).toMatchObject([{ netAmount: -1000 }])
+  })
+})
+
 describe('identical cash entries the broker could not tell apart', () => {
   const fee = entry('1', 'FEE', -1, { repeatIds: ['tiger_fund_2'] })
   it('are counted once with a question', () => {
