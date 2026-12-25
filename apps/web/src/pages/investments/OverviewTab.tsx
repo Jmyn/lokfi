@@ -1,6 +1,6 @@
 import { useLiveQuery } from 'dexie-react-hooks'
 import { AlertCircle, Minus, TrendingDown, TrendingUp } from 'lucide-react'
-import { useState } from 'react'
+import { Fragment, type ReactNode, useState } from 'react'
 import { Area, AreaChart, Cell, Legend, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis } from 'recharts'
 import { AXIS_TICK, TOOLTIP_STYLE } from '../../lib/charts/chartTheme'
 import { db } from '../../lib/db/db'
@@ -27,12 +27,14 @@ import {
   historyGaps,
 } from '../../lib/investments/portfolioPerformance'
 import {
+  type CashPart,
   type CurrencySubtotal,
   describeValuationIssue,
   valuePortfolio,
   valuePosition,
 } from '../../lib/investments/portfolioValuation'
 import type { CurrencyOption } from './currencyPreference'
+import { SOURCE_NAMES } from './investmentUi'
 
 export interface OverviewTabProps {
   /** User's preferred display currency */
@@ -52,9 +54,11 @@ interface KpiCardProps {
   warnings?: string[]
   trend?: 'positive' | 'negative' | 'neutral'
   loading?: boolean
+  /** Details shown below the secondary line */
+  children?: ReactNode
 }
 
-function KpiCard({ title, value, secondary, warnings = [], trend, loading }: KpiCardProps) {
+function KpiCard({ title, value, secondary, warnings = [], trend, loading, children }: KpiCardProps) {
   if (loading) {
     return (
       <div
@@ -87,12 +91,71 @@ function KpiCard({ title, value, secondary, warnings = [], trend, loading }: Kpi
         <span className={`font-mono text-2xl font-semibold tabular-nums ${valueColor}`}>{value}</span>
       </div>
       {secondary && <div className="mt-1 text-xs text-gray-400">{secondary}</div>}
+      {children}
       {warnings.map((warning) => (
         <div key={warning} className="mt-1 flex items-start gap-1 text-xs text-amber-500">
           <AlertCircle size={12} className="mt-0.5 shrink-0" />
           <span>{warning}</span>
         </div>
       ))}
+    </div>
+  )
+}
+
+// Only the Exchange account is synced, not the Crypto.com app or card
+const CASH_PLACES: Record<string, string> = { ...SOURCE_NAMES, cdc: 'Crypto.com Exchange' }
+const SEGMENT_NAMES: Record<string, string> = {
+  SEC: 'securities account',
+  FUT: 'futures account',
+  FUND: 'fund account',
+}
+
+function MoneyRows({ parts, currency, label }: { parts: CashPart[]; currency: CurrencyOption; label: string }) {
+  const money = (code: string, amount: number) =>
+    `${code} ${amount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+  const placeOf = ({ source, segType }: CashPart) => {
+    const name = CASH_PLACES[source] ?? source
+    // Naming the account only helps when the broker holds cash in more than one
+    const segments = new Set(parts.filter((part) => part.source === source).map((part) => part.segType))
+    return segType && segments.size > 1 ? `${name} ${SEGMENT_NAMES[segType] ?? segType}` : name
+  }
+  const rows = parts
+    .map((part) => ({ ...part, place: placeOf(part) }))
+    .sort((a, b) => a.place.localeCompare(b.place) || a.currency.localeCompare(b.currency))
+  return (
+    <dl aria-label={label} className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-1">
+      {rows.map((row) => (
+        <Fragment key={`${row.place}:${row.currency}`}>
+          <dt>{row.place}</dt>
+          <dd className="text-right font-mono tabular-nums">
+            {money(row.currency, row.amount)}
+            {currency !== 'Original' && currency !== row.currency && (
+              <div className="text-gray-400">
+                {row.converted === null ? 'not included' : `= ${money(currency, row.converted)}`}
+              </div>
+            )}
+          </dd>
+        </Fragment>
+      ))}
+    </dl>
+  )
+}
+
+/** Where the cash in the total is held, and the money in funds that is not part of it */
+function CashBreakdown({ cash, funds, currency }: { cash: CashPart[]; funds: CashPart[]; currency: CurrencyOption }) {
+  if (cash.length === 0 && funds.length === 0) return null
+  return (
+    <div
+      className="mt-2 space-y-2 border-t pt-2 text-xs text-gray-500 dark:text-gray-400"
+      style={{ borderColor: 'var(--border)' }}
+    >
+      {cash.length > 0 && <MoneyRows parts={cash} currency={currency} label="Where the cash is held" />}
+      {funds.length > 0 && (
+        <div>
+          <p className="mb-1 text-gray-400">Invested in funds (in the total, not in cash)</p>
+          <MoneyRows parts={funds} currency={currency} label="Invested in funds" />
+        </div>
+      )}
     </div>
   )
 }
@@ -536,7 +599,11 @@ export function OverviewTab({
         secondary={cashText}
         warnings={valuation?.issues.map(describeValuationIssue)}
         loading={isLoading || ratesLoading}
-      />
+      >
+        {valuation && (
+          <CashBreakdown cash={valuation.cashParts} funds={valuation.fundParts} currency={preferredCurrency} />
+        )}
+      </KpiCard>
       <KpiCard
         title="Dividends (TTM)"
         value={dividendsTtm !== null ? fmtWithSymbol(dividendsTtm) : '—'}

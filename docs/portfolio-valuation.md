@@ -7,6 +7,8 @@
 - Cash is grouped by broker and currency. Lokfi stores one account per broker.
 - Tiger Standard (Prime) and paper accounts are read from `prime_assets`, which gives the cash in each currency for each segment (securities, futures, funds). Segments hold separate money, so they are added together.
 - Tiger Global accounts (IDs starting with `U` or `DU`) are read from `assets`, which gives an overall balance and the same money again by segment. Only one of the two is counted: the segments when the securities segment is present and every balance is known, otherwise the overall balance.
+- The Overview lists where the cash is held (`cashParts`): broker, currency, and segment when a broker holds cash in several. The parts add up to the cash figure. Zero balances are not listed, and one without an exchange rate is marked as not included.
+- Money invested in a fund, including a money market fund, is a holding and not cash. The Overview lists it apart from the cash (`fundParts`). Only money waiting in the broker's fund account is cash.
 - Debits stay negative. A balance the broker did not report is missing, not zero.
 - Each sync replaces all of a broker's stored balances, so one it no longer reports does not linger. An answer that may be incomplete fails instead, and the stored balances stay.
 
