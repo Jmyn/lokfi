@@ -61,11 +61,20 @@ export function useFinances(): FinancesContextValue {
 }
 
 export function FinancesFilterProvider({ children }: { children: ReactNode }) {
-  const [filters, setFiltersRaw] = useState<FinancesFilters>(defaultFinancesFilters)
+  const [rawFilters, setFiltersRaw] = useState<FinancesFilters>(defaultFinancesFilters)
 
   const allTransactions = useLiveQuery(() => db.transactions.toArray(), [])
   const categories = useLiveQuery(() => db.categories.toArray(), [])
   const budgets = useLiveQuery(() => db.budgets.toArray(), [])
+
+  // Reconcile before comparing selection counts, including after deletion in another tab.
+  const filters = useMemo(() => {
+    if (!categories || !rawFilters.categoryIds.length) return rawFilters
+    const valid = new Set(categories.map((category) => category.id))
+    const categoryIds = rawFilters.categoryIds.filter((id) => valid.has(id))
+    if (categoryIds.length === rawFilters.categoryIds.length) return rawFilters
+    return { ...rawFilters, categoryIds: categoryIds.length ? categoryIds : [...valid] }
+  }, [rawFilters, categories])
 
   // Persist category/account selections when they change (debounced)
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -89,11 +98,10 @@ export function FinancesFilterProvider({ children }: { children: ReactNode }) {
     loadSavedPrefs().then((saved) => {
       if (saved) {
         // Reconcile: keep only IDs that still exist (categories/accounts may have changed)
-        const validCats = saved.categoryIds.filter((id) => allCatIds.includes(id))
         const validAccs = saved.accounts.filter((a) => allAccounts.includes(a))
         setFiltersRaw((prev) => ({
           ...prev,
-          categoryIds: validCats.length > 0 ? validCats : allCatIds,
+          categoryIds: saved.categoryIds.length > 0 ? saved.categoryIds : allCatIds,
           accounts: validAccs.length > 0 ? validAccs : allAccounts,
         }))
       } else {

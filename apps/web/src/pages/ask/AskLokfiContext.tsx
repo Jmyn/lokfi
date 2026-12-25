@@ -1,5 +1,5 @@
 import { useLiveQuery } from 'dexie-react-hooks'
-import { type Dispatch, type ReactNode, type SetStateAction, createContext, useContext, useState } from 'react'
+import { type Dispatch, type ReactNode, type SetStateAction, createContext, useContext, useMemo, useState } from 'react'
 import { getBackupRestoreRevision } from '../../lib/db/backup'
 import { db } from '../../lib/db/db'
 import { type Filters, defaultFilters } from '../transactions/filterTypes'
@@ -34,8 +34,32 @@ function AskLokfiWorkspace({
   children,
   backupRevision,
 }: { children: ReactNode; backupRevision: string | null | undefined }) {
-  const [transactionFilters, setTransactionFilters] = useState(defaultFilters)
+  const [filters, setTransactionFilters] = useState(defaultFilters)
   const [financesFilters, setFinancesFilters] = useState(defaultFilters)
+  const categoryKeys = useLiveQuery(() => db.categories.toCollection().primaryKeys(), [])
+
+  // Undo can restore filters captured before a category was deleted.
+  const transactionFilters = useMemo(() => {
+    if (!categoryKeys) return filters
+    const valid = new Set([...categoryKeys, '__uncategorised__'])
+    const categoryId = valid.has(filters.categoryId) ? filters.categoryId : ''
+    const categoryIds = filters.categoryIds?.filter((id) => valid.has(id))
+    const excludedCategoryIds = filters.excludedCategoryIds?.filter((id) => valid.has(id))
+    if (
+      categoryId === filters.categoryId &&
+      categoryIds?.length === filters.categoryIds?.length &&
+      excludedCategoryIds?.length === filters.excludedCategoryIds?.length
+    ) {
+      return filters
+    }
+    return {
+      ...filters,
+      categoryId,
+      // An explicitly empty selection means "None selected".
+      categoryIds: filters.categoryIds?.length && !categoryIds?.length ? undefined : categoryIds,
+      excludedCategoryIds,
+    }
+  }, [categoryKeys, filters])
 
   return (
     <AskLokfiContext.Provider

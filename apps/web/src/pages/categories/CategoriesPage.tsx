@@ -1,13 +1,22 @@
 import { useLiveQuery } from 'dexie-react-hooks'
-import { Pencil } from 'lucide-react'
+import { Pencil, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { getBackupRestoreRevision } from '../../lib/db/backup'
 import { db } from '../../lib/db/db'
 import { type DbCategory, defaultCategories } from '../../lib/db/seedCategories'
+import { DeleteCategoryDialog } from './DeleteCategoryDialog'
 
 const defaultIds = new Set(defaultCategories.map((category) => category.id))
 
 export function CategoriesPage() {
+  const usage = useLiveQuery(async () => {
+    const counts = new Map<string, number>()
+    await db.transactions.each(({ manualCategory, category }) => {
+      const id = manualCategory ?? category
+      if (id) counts.set(id, (counts.get(id) ?? 0) + 1)
+    })
+    return counts
+  }, [])
   const categories = useLiveQuery(async () => {
     const [all, backupRevision] = await db.transaction('r', db.categories, db.settings, () =>
       Promise.all([db.categories.toArray(), getBackupRestoreRevision(db)])
@@ -20,14 +29,15 @@ export function CategoriesPage() {
     }
   }, [])
   const [editingId, setEditingId] = useState<string | null>(null)
+  const [deleting, setDeleting] = useState<{ category: DbCategory; backupRevision: string | null } | null>(null)
 
   return (
     <div className="mx-auto max-w-3xl px-4 py-10 text-gray-900 dark:text-gray-100 sm:px-6">
       <h1 className="font-serif text-2xl">Categories</h1>
       <p className="mt-1 mb-6 text-sm text-gray-500 dark:text-gray-400">
-        Change the name or colour of categories you created. Your transactions, rules and budgets will keep their
-        assignments.
+        Rename, recolour or delete categories you created. Renaming or changing a colour keeps all assignments.
       </p>
+      {deleting && <DeleteCategoryDialog {...deleting} onClose={() => setDeleting(null)} />}
       <h2 id="custom-categories" className="mb-2 text-sm font-semibold">
         Your categories
       </h2>
@@ -58,16 +68,27 @@ export function CategoriesPage() {
                 />
               ) : (
                 <>
-                  <CategoryLabel category={category} />
+                  <CategoryLabel category={category} count={usage && (usage.get(category.id) ?? 0)} />
                   <button
                     type="button"
                     aria-label={`Edit ${category.name}`}
-                    className="flex items-center gap-2 rounded-lg px-3 py-2 font-medium hover:bg-gray-100 disabled:opacity-40 dark:hover:bg-gray-800"
+                    title="Edit"
+                    className="rounded-lg p-2.5 hover:bg-gray-100 disabled:opacity-40 dark:hover:bg-gray-800"
                     style={{ color: 'var(--accent-text)' }}
                     disabled={editingId !== null}
                     onClick={() => setEditingId(category.id)}
                   >
-                    <Pencil size={14} /> Edit
+                    <Pencil size={16} />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Delete ${category.name}`}
+                    title="Delete"
+                    className="rounded-lg p-2.5 text-red-600 hover:bg-red-50 disabled:opacity-40 dark:text-red-400 dark:hover:bg-red-950"
+                    disabled={editingId !== null}
+                    onClick={() => setDeleting({ category, backupRevision: categories.backupRevision })}
+                  >
+                    <Trash2 size={16} />
                   </button>
                 </>
               )}
@@ -94,7 +115,7 @@ export function CategoriesPage() {
                 className="flex items-center gap-3 border-b px-4 py-3 last:border-0"
                 style={{ borderColor: 'var(--border)' }}
               >
-                <CategoryLabel category={category} />
+                <CategoryLabel category={category} count={usage && (usage.get(category.id) ?? 0)} />
               </li>
             ))}
           </ul>
@@ -104,11 +125,18 @@ export function CategoriesPage() {
   )
 }
 
-function CategoryLabel({ category }: { category: DbCategory }) {
+function CategoryLabel({ category, count }: { category: DbCategory; count: number | undefined }) {
   return (
     <>
       <span className="size-3 shrink-0 rounded-full" style={{ backgroundColor: category.color }} />
-      <span className="min-w-0 flex-1 break-words font-medium">{category.name}</span>
+      <div className="flex min-w-0 flex-1 flex-col sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+        <span className="min-w-0 break-words font-medium">{category.name}</span>
+        {count !== undefined && (
+          <span className="shrink-0 text-xs tabular-nums text-gray-500 dark:text-gray-400">
+            {count.toLocaleString()} {count === 1 ? 'transaction' : 'transactions'}
+          </span>
+        )}
+      </div>
     </>
   )
 }

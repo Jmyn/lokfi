@@ -15,6 +15,7 @@ import { RuleSuggestionBar } from './RuleSuggestionBar'
 import { SourceTypeTabs } from './SourceTypeTabs'
 import { TransactionFilters } from './TransactionFilters'
 import { TransactionTable } from './TransactionTable'
+import { assignManualCategory } from './assignManualCategory'
 
 type SuggestionState = {
   txnId: string
@@ -135,12 +136,13 @@ export function TransactionsPage() {
 
   async function handleBulkApply() {
     if (!bulkCategoryId || !selectedTransactions.length) return
-    // Update only surviving rows, even if another tab deleted one after selection.
-    await db.transactions.bulkUpdate(
-      selectedTransactions.map(({ id }) => ({ key: id, changes: { manualCategory: bulkCategoryId } }))
+    const saved = await assignManualCategory(
+      selectedTransactions.map(({ id }) => id),
+      bulkCategoryId
     )
-    setSelectedIds(new Set())
     setBulkCategoryId('')
+    if (saved) setSelectedIds(new Set())
+    else showToast('This category was deleted. Choose another category.')
   }
 
   async function handleCategoryChanged(txn: DbTransaction, categoryId: string | undefined) {
@@ -172,7 +174,16 @@ export function TransactionsPage() {
       category: suggestionState.categoryId,
       createdAt: new Date().toISOString(),
     }
-    await db.rules.put(rule)
+    const saved = await db.transaction('rw', db.categories, db.rules, async () => {
+      if (!(await db.categories.get(rule.category))) return false
+      await db.rules.put(rule)
+      return true
+    })
+    if (!saved) {
+      setSuggestionState(null)
+      showToast('This category was deleted. No rule was created.')
+      return
+    }
     const allIds = (await db.transactions.toArray()).map((t) => t.id)
     await applyRulesToImport(allIds)
     const matchCount = suggestion.matchCount

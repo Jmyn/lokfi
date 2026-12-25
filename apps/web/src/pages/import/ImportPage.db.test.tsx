@@ -1,5 +1,6 @@
 import 'fake-indexeddb/auto'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import Dexie from 'dexie'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { db } from '../../lib/db/db'
 import { dumpTables, loadSyntheticProfile } from '../../test/syntheticProfile'
@@ -55,4 +56,50 @@ it('imports a statement, applies rules, and keeps manual categories on a second 
   // Importing a bank statement changes nothing but bank transactions.
   const after = await dumpTables(db)
   expect({ ...after, transactions: null }).toEqual({ ...before, transactions: null })
+})
+
+it('drops missing category IDs independently before applying rules on reimport', async () => {
+  await importCsv()
+  const rows = await imported()
+  const cafe = rows.find((t) => t.description === 'EXAMPLE CAFE')!
+  const unknown = rows.find((t) => t.description === 'UNKNOWN PLACE')!
+  await db.transactions.update(cafe.id, { manualCategory: 'deleted', category: 'cat_shopping' })
+  await db.transactions.update(unknown.id, { manualCategory: 'cat_custom', category: 'deleted' })
+
+  await importCsv()
+
+  const matched = await db.transactions.get(cafe.id)
+  expect(matched?.manualCategory).toBeUndefined()
+  expect(matched?.category).toBe('cat_food')
+  const manual = await db.transactions.get(unknown.id)
+  expect(manual?.manualCategory).toBe('cat_custom')
+  expect(manual?.category).toBeUndefined()
+})
+
+it('does not restore a category deleted concurrently with a reimport', async () => {
+  await importCsv()
+  const { id } = (await imported()).find((t) => t.description === 'UNKNOWN PLACE')!
+  await db.transactions.update(id, { manualCategory: 'cat_custom' })
+
+  // Queue an independent write as soon as the reimport starts reading existing rows.
+  const bulkGet = db.transactions.bulkGet.bind(db.transactions)
+  let deletion: Promise<void> | undefined
+  const read = vi.spyOn(db.transactions, 'bulkGet').mockImplementationOnce((ids) => {
+    const pending = bulkGet(ids)
+    deletion = Dexie.ignoreTransaction(() =>
+      db.transaction('rw', db.transactions, db.categories, async () => {
+        await db.categories.delete('cat_custom')
+        await db.transactions.update(id, { manualCategory: undefined })
+      })
+    )
+    return pending
+  })
+  try {
+    await importCsv()
+    expect(deletion).toBeDefined()
+    await deletion
+    expect((await db.transactions.get(id))?.manualCategory).toBeUndefined()
+  } finally {
+    read.mockRestore()
+  }
 })

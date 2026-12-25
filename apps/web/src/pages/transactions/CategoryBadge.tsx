@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { db } from '../../lib/db/db'
 import type { DbTransaction } from '../../lib/db/db'
 import { CategoryCombobox } from './CategoryCombobox'
+import { assignManualCategory } from './assignManualCategory'
 
 interface CategoryBadgeProps {
   transactionId: string
@@ -38,9 +39,9 @@ export function CategoryBadge({
 
   async function handleChange(id: string) {
     const categoryId = id || undefined
-    await db.transactions.update(transactionId, { manualCategory: categoryId })
+    const saved = await assignManualCategory([transactionId], categoryId)
     stopEdit()
-    if (onCategoryChanged) {
+    if (saved && onCategoryChanged) {
       const txn = await db.transactions.get(transactionId)
       if (txn) onCategoryChanged(txn, categoryId)
     }

@@ -41,11 +41,14 @@ export function CategoryBudgetBars() {
       return
     }
     const existing = budgets.find((b) => b.categoryId === categoryId)
-    await db.budgets.put({
-      id: existing?.id ?? crypto.randomUUID(),
-      categoryId,
-      monthlyLimit: amount,
-      updatedAt: new Date().toISOString(),
+    await db.transaction('rw', db.categories, db.budgets, async () => {
+      if (!(await db.categories.get(categoryId))) return
+      await db.budgets.put({
+        id: existing?.id ?? crypto.randomUUID(),
+        categoryId,
+        monthlyLimit: amount,
+        updatedAt: new Date().toISOString(),
+      })
     })
     setEditingCatId(null)
   }
