@@ -1,6 +1,7 @@
 import { Outlet, createRootRoute, createRoute, createRouter } from '@tanstack/react-router'
 import { ThemeProvider } from 'next-themes'
 import { AppShell } from './layouts/AppShell'
+import { CategoriesPage } from './pages/categories/CategoriesPage'
 import { FinancesPage } from './pages/finances/FinancesPage'
 import { ImportPage } from './pages/import/ImportPage'
 import { InvestmentsPage } from './pages/investments/InvestmentsPage'
@@ -67,6 +68,12 @@ const profileRoute = createRoute({
   component: ProfilePage,
 })
 
+const categoriesRoute = createRoute({
+  getParentRoute: () => shellRoute,
+  path: '/categories',
+  component: CategoriesPage,
+})
+
 const rulesRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: '/rules',
@@ -93,6 +100,7 @@ const routeTree = rootRoute.addChildren([
     transactionsRoute,
     financesRoute,
     profileRoute,
+    categoriesRoute,
     rulesRoute,
     brokerageSettingsRoute,
     aiProvidersSettingsRoute,

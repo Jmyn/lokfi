@@ -10,6 +10,7 @@ import {
   PinOff,
   Sparkles,
   Sun,
+  Tags,
   TrendingUp,
   Upload,
   User,
@@ -34,6 +35,7 @@ const NAV_ITEMS: NavItem[] = [
   { label: 'Investments', path: '/investments', icon: TrendingUp },
   { label: 'Import', path: '/import', icon: Upload },
   { label: 'Transactions', path: '/transactions', icon: List },
+  { label: 'Categories', path: '/categories', icon: Tags },
   { label: 'Rules', path: '/rules', icon: Wand2 },
   { label: 'AI Providers', path: '/settings/ai', icon: Sparkles },
 ]
@@ -118,7 +120,7 @@ function AppShellLayout({ children }: AppShellProps) {
         </div>
 
         {/* Top nav */}
-        <nav className="flex-1 py-2 overflow-hidden">
+        <nav className="flex-1 py-2 overflow-x-hidden overflow-y-auto">
           <button
             type="button"
             aria-label="Ask Lokfi"
