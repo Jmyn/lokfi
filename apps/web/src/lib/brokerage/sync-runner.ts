@@ -6,6 +6,11 @@
  *   2. Save everything that was fetched in one short database transaction.
  *   3. Run follow-up steps that need the saved records, and last of all record
  *      an observation of the whole portfolio.
+ *   4. Start the automatic export, if the user turned it on. The sync does not
+ *      wait for it. After a sync that reported any error, nothing is exported.
+ *
+ * Every failed attempt is recorded as a run, also one that never reached the
+ * broker, so that the next observation does not count as complete.
  *
  * IndexedDB commits a transaction as soon as it sits idle, so a transaction
  * must never wait on the network. A category that could not be fetched keeps
@@ -26,6 +31,7 @@ import { getBackupRestoreRevision } from '../db/backup'
 import type { LokfiDatabase } from '../db/db'
 import type { DbBrokerageSyncRun } from '../db/portfolioHistory'
 import { markEventsOutdated, refreshPortfolioEvents } from '../investments/events/portfolioEvents'
+import { exportAfterSync } from '../investments/folderExport/folderExport'
 import { captureObservation } from '../investments/observations'
 import { enrichCdcPositions } from './cdc/cdc-basis-enrichment'
 import { CdcProvider } from './cdc/cdc-provider'
@@ -130,12 +136,25 @@ class StagedSync implements SyncDatabase {
 
 /** Fetch one source, save the result and record an observation of the portfolio. */
 export async function syncSource(options: SyncSourceOptions): Promise<SourceSyncResult> {
-  return oneAtATime(async () => {
+  const sync = oneAtATime(async () => {
     const restoreRevision = await getBackupRestoreRevision(options.db)
     const result = await fetchAndSave(options)
     if (hasNewValues(result)) await recordObservation(options.db, restoreRevision)
     return result
   })
+  return thenExport(options.db, sync, ({ failures }) => failures.length === 0)
+}
+
+/** Start the automatic export with the outcome of a sync, without waiting for it. */
+async function thenExport<T>(db: LokfiDatabase, sync: Promise<T>, succeeded: (result: T) => boolean): Promise<T> {
+  try {
+    const result = await sync
+    exportAfterSync(db, succeeded(result))
+    return result
+  } catch (error) {
+    exportAfterSync(db, false)
+    throw error
+  }
 }
 
 let lastSync: Promise<unknown> = Promise.resolve()
@@ -168,10 +187,42 @@ async function recordObservation(db: LokfiDatabase, restoreRevision: string | nu
   }
 }
 
-async function fetchAndSave({ db, provider, mode, onProgress }: SyncSourceOptions): Promise<SourceSyncResult> {
-  const { source } = provider
-  const run = { id: crypto.randomUUID(), source, mode, startedAt: new Date().toISOString() }
+async function fetchAndSave(options: SyncSourceOptions): Promise<SourceSyncResult> {
+  const { db, provider, mode } = options
+  const startedAt = new Date().toISOString()
   const restoreRevision = await getBackupRestoreRevision(db)
+  try {
+    return await fetchAndSaveOnce(options, startedAt, restoreRevision)
+  } catch (error) {
+    await recordFailedRun(db, provider.source, mode, startedAt, restoreRevision)
+    throw error
+  }
+}
+
+/** Remember an attempt that threw or could not start, unless it belongs to a profile that was replaced. */
+async function recordFailedRun(
+  db: LokfiDatabase,
+  source: string,
+  mode: SyncMode,
+  startedAt: string,
+  restoreRevision: string | null
+): Promise<void> {
+  await db
+    .transaction('rw', db.brokerageSyncRuns, db.settings, async () => {
+      if ((await getBackupRestoreRevision(db)) === restoreRevision) {
+        await db.brokerageSyncRuns.add(finishRun({ id: crypto.randomUUID(), source, mode, startedAt }, ALL_CATEGORIES))
+      }
+    })
+    .catch((error) => console.error('[sync-runner] Could not record the failed sync', error))
+}
+
+async function fetchAndSaveOnce(
+  { db, provider, mode, onProgress }: SyncSourceOptions,
+  startedAt: string,
+  restoreRevision: string | null
+): Promise<SourceSyncResult> {
+  const { source } = provider
+  const run = { id: crypto.randomUUID(), source, mode, startedAt }
   const adapter = new DexieSyncAdapter(db, source)
   const staged = new StagedSync(adapter)
 
@@ -189,7 +240,7 @@ async function fetchAndSave({ db, provider, mode, onProgress }: SyncSourceOption
 
   await new SyncOrchestrator({ provider, database: staged, onProgress }).sync(undefined, since, overrides)
 
-  const save = db.transaction(
+  await db.transaction(
     'rw',
     [
       db.brokeragePositions,
@@ -211,20 +262,6 @@ async function fetchAndSave({ db, provider, mode, onProgress }: SyncSourceOption
       }
     }
   )
-  try {
-    await save
-  } catch (error) {
-    // Nothing was saved. Remember the attempt, unless it belongs to a profile that was replaced.
-    await db
-      .transaction('rw', db.brokerageSyncRuns, db.settings, async () => {
-        if ((await getBackupRestoreRevision(db)) === restoreRevision) {
-          await db.brokerageSyncRuns.add(finishRun(run, ALL_CATEGORIES))
-        }
-      })
-      .catch((logError) => console.error('[sync-runner] Could not record the failed sync', logError))
-    throw error
-  }
-
   await refreshPortfolioEvents(db)
 
   // Crypto.com reports no cost basis: recompute it from the saved ledger. Idempotent.
@@ -312,7 +349,8 @@ export async function syncAllSources(
   onProgress?: (progress: SyncProgress) => void,
   createProvider: typeof createBrokerageProvider = createBrokerageProvider
 ): Promise<AllSourcesSyncResult> {
-  return oneAtATime(() => fetchAndSaveAll(db, onProgress, createProvider))
+  const sync = oneAtATime(() => fetchAndSaveAll(db, onProgress, createProvider))
+  return thenExport(db, sync, ({ errors }) => errors.length === 0)
 }
 
 async function fetchAndSaveAll(
@@ -325,6 +363,10 @@ async function fetchAndSaveAll(
   const restoreRevision = await getBackupRestoreRevision(db)
   let newValues = false
 
+  // Without it, the stored data of this broker would still seem to come from a complete last sync
+  const recordSkipped = (source: string) =>
+    recordFailedRun(db, source, 'incremental', new Date().toISOString(), restoreRevision)
+
   for (const source of CONFIGURED_SOURCES) {
     const stored = await credentials.retrieve(source)
     if (!stored) {
@@ -332,6 +374,7 @@ async function fetchAndSaveAll(
       if (await credentials.hasCredentials(source)) {
         result.anyCredentials = true
         result.errors.push(`${source}: credentials need to be re-saved (legacy format) — go to Brokerage Settings`)
+        await recordSkipped(source)
       }
       continue
     }
@@ -340,6 +383,7 @@ async function fetchAndSaveAll(
     const provider = createProvider(source, stored)
     if (!provider) {
       result.errors.push(`${source}: stored credentials are incomplete — re-save in Brokerage Settings`)
+      await recordSkipped(source)
       continue
     }
 

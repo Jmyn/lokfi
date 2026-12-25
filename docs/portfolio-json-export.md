@@ -1,6 +1,6 @@
 # Portfolio JSON export
 
-The JSON export gives another program, usually an AI agent, everything the text export shows plus the portfolio total, normalized events, strategies and known data problems. The user downloads it by hand. Nothing is uploaded.
+The JSON export gives another program, usually an AI agent, everything the text export shows plus the portfolio total, normalized events, strategies and known data problems. The user downloads it by hand, or lets Lokfi save it to a folder after each sync ([portfolio-folder-export.md](portfolio-folder-export.md)). Lokfi uploads nothing.
 
 - Schema: `apps/web/src/lib/investments/jsonExport/portfolio-export-v2.schema.json`
 - Sample reader: `sampleReader.ts` in the same folder. It imports nothing from Lokfi, so it can be copied.
@@ -92,7 +92,7 @@ History is exchanged in whole calendar months. `contentHash` changes when anythi
 
 The hash is the first 32 hexadecimal digits of the SHA-256 of the month without `contentHash`, `open`, `eventCount` and `included`, as JSON with sorted keys and no spaces.
 
-A reader that keeps nothing between runs can read all its files again. `readAll` in the sample reader gives the same result in any order. A month with `open: true` has not ended. Trading days without a complete snapshot are listed under `gaps` and never filled in.
+A reader that keeps nothing between runs can read all its files again. `readAll` in the sample reader gives the same result in any order, and `readFolder` does this for a whole folder. A month with `open: true` has not ended. Trading days without a complete snapshot are listed under `gaps` and never filled in.
 
 The current file includes every month that reaches into the 45 days of the text export.
 
