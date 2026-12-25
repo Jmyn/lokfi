@@ -7,8 +7,8 @@ import type {
   DbPortfolioObservationPosition,
 } from '../../db/portfolioHistory'
 import type { DbStrategy, DbStrategyEntry, DbStrategyOutsideBalance } from '../../db/strategyRecords'
-import { normalizeEvents } from '../events/normalizeEvents'
-import { type EffectiveEvent, applyOverrides } from '../events/portfolioEvents'
+import { type LedgerBalance, normalizeEvents } from '../events/normalizeEvents'
+import { type EffectiveEvent, applyOverrides, readLedgerBalances } from '../events/portfolioEvents'
 import { type BalanceCheck, checkBalances } from '../events/reconcileEvents'
 import { type PortfolioExportData, portfolioExportTables, readPortfolioExportData } from '../exportPortfolio'
 import { valuePosition } from '../portfolioValuation'
@@ -48,7 +48,7 @@ export async function readJsonExportData(db: LokfiDatabase): Promise<JsonExportD
         db.strategyEntries.toArray(),
         db.strategyOutsideBalances.toArray(),
       ])
-      const events = currentEvents(data, overrides)
+      const events = currentEvents(data, overrides, await readLedgerBalances(db))
 
       const latest = observations
         .filter(({ status }) => status !== 'legacy')
@@ -78,9 +78,13 @@ export async function readJsonExportData(db: LokfiDatabase): Promise<JsonExportD
 }
 
 /** The stored events can be behind the broker records after an interrupted sync, so they are not used here. */
-export function currentEvents(data: PortfolioExportData, overrides: DbPortfolioEventOverride[]): EffectiveEvent[] {
+export function currentEvents(
+  data: PortfolioExportData,
+  overrides: DbPortfolioEventOverride[],
+  balances: LedgerBalance[]
+): EffectiveEvent[] {
   const { brokerageTransactions: transactions, fundDetails } = data
-  const { events, links } = normalizeEvents({ transactions, fundDetails, overrides })
+  const { events, links } = normalizeEvents({ transactions, fundDetails, overrides, balances })
   return applyOverrides(events, links, overrides, transactions, fundDetails).events
 }
 

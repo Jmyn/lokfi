@@ -7,6 +7,7 @@ import { loadSyntheticProfile } from '../../../test/syntheticProfile'
 import { adaptFundDetail } from '../../brokerage/tiger/tiger-adapter'
 import { buildBackupPayload, importBackupPayload, normalizeBackupForImport } from '../../db/backup'
 import { db } from '../../db/db'
+import { loadPortfolioEvents, refreshPortfolioEvents, saveCorrection } from '../events/portfolioEvents'
 import type { CurrentExport, HistoryExport } from './buildJsonExport'
 import { contentHash } from './codes'
 import { CURRENT_GUIDE } from './guide'
@@ -438,6 +439,92 @@ describe('current export', () => {
       expect(file.unresolved.map(({ kind }) => kind)).toContain('no_balance_check')
     })
 
+    it('keeps an unexplained difference unresolved after the balance is back', async () => {
+      await db.brokerageFundDetails.clear()
+      await db.brokerageTransactions.clear()
+      const base = (await db.portfolioObservations.get('observation:private-1'))!
+      await db.portfolioObservations.delete(base.id)
+      const days = ['15', '16', '17', '18'].map((day, i) => [day, i === 1 ? 1050 : 1000] as const)
+      for (const [day, balance] of days) {
+        const id = `observation:private-${day}`
+        const date = `2026-12-${day}`
+        await db.portfolioObservations.add({ ...base, id, capturedAt: `${date}T22:00:00.000Z`, valuationDate: date })
+        await db.portfolioObservationCash.add(cash(id, 'SEC', 'USD', balance))
+      }
+      const { file } = await current()
+      expect(file.reconciliation.rows).toMatchObject([{ status: 'matches' }])
+      expect(file.reconciliation.differences).toMatchObject([
+        { status: 'unexplained', amount: 50, matchedAgain: { valuationDate: '2026-12-17' } },
+      ])
+      expect(file.unresolved.filter(({ kind }) => kind === 'older_balance_difference')).toMatchObject([
+        {
+          message:
+            'From 2026-12-16 until before 2026-12-17, Tiger SEC had 50 more USD cash than the events explain. An event may be missing or wrong.',
+        },
+      ])
+    })
+
+    it('names the entries behind a timing difference and keeps older differences', async () => {
+      await addOpening()
+      const second = (await db.portfolioObservations.get('observation:private-1'))!
+      const snapshot = async (id: string, date: string, balance: number) => {
+        await db.portfolioObservations.add({
+          ...second,
+          id: `observation:private-${id}`,
+          capturedAt: `${date}T22:00:00.000Z`,
+          valuationDate: date,
+        })
+        await db.portfolioObservationCash.add(cash(`observation:private-${id}`, 'SEC', 'USD', balance))
+      }
+      // 11 are missing since the 16th. The dividend dated the 21st is already in the balance of the 17th.
+      await snapshot('a', '2026-12-15', 1000)
+      await snapshot('b', '2026-12-16', 989)
+      await db.brokerageFundDetails.add({
+        id: 'private-early',
+        source: 'tiger',
+        rawType: 'Dividend',
+        classifiedType: 'DIVIDEND',
+        amount: 77.7,
+        currency: 'USD',
+        businessDate: '2026-12-19',
+        segType: 'SEC',
+      })
+      await db.portfolioObservationCash
+        .where('observationId')
+        .equals('observation:private-0')
+        .filter((row) => row.segType === 'SEC' && row.currency === 'USD')
+        .modify({ balance: 989 + 77.7 })
+      await db.portfolioObservationCash
+        .where('observationId')
+        .equals('observation:private-1')
+        .filter((row) => row.segType === 'SEC' && row.currency === 'USD')
+        .modify({ balance: 989 + 77.7 - 5693.49 })
+
+      const { file, json } = await current()
+      expect(schemaErrors(file)).toEqual([])
+      expect(json).not.toContain('private-early')
+      const early = eventsIn(file).find(({ netAmount }) => netAmount === 77.7)!
+      const events = [{ eventId: early.id, bookedOn: ['2026-12-19'], amount: 77.7 }]
+      const row = file.reconciliation.rows.find((r) => r.segment === 'SEC' && r.currency === 'USD')!
+      expect(row).toMatchObject({ status: 'difference', residual: -77.7, timing: { status: 'timing', events } })
+      const differences = file.reconciliation.differences.filter(({ kind }) => kind === 'cash')
+      expect(differences).toMatchObject([
+        {
+          status: 'timing',
+          amount: 77.7,
+          firstSeen: { valuationDate: '2026-12-18' },
+          matchedAgain: { valuationDate: '2026-12-22' },
+          events,
+        },
+        { status: 'unexplained', amount: -11, firstSeen: { valuationDate: '2026-12-16' }, matchedAgain: null },
+      ])
+      const kinds = file.unresolved.map(({ kind }) => kind)
+      expect(kinds).toContain('older_balance_difference')
+      // Settled by timing, so only the holdings that this fixture leaves out are open
+      const open = file.unresolved.filter(({ kind }) => kind === 'balance_difference')
+      expect(open.filter(({ message }) => message.includes('cash'))).toEqual([])
+    })
+
     it('names the compared snapshots and keeps what could not be checked', async () => {
       await addOpening()
       const { file } = await current()
@@ -462,6 +549,28 @@ describe('current export', () => {
         expect.arrayContaining(['balance_not_covered', 'balance_unknown', 'balance_check_older'])
       )
     })
+  })
+
+  it('links events of a repeated entry to one record and says why they count', async () => {
+    const [dividend] = await db.brokerageFundDetails.where('id').equals('private-entry-D1').toArray()
+    await db.brokerageFundDetails.put({ ...dividend, repeatIds: ['private-repeat'] })
+    const repeated = async () => {
+      const { file, json } = await current()
+      expect(schemaErrors(file)).toEqual([])
+      expect(json).not.toContain('private-repeat')
+      return eventsIn(file).flatMap(({ records }) => records.filter((record) => record.repeats))
+    }
+    expect(await repeated()).toMatchObject([{ repeats: { sent: 2, counted: 1, reason: 'open' } }])
+
+    await refreshPortfolioEvents(db)
+    const { events } = await loadPortfolioEvents(db)
+    await saveCorrection(db, events.find(({ id }) => id === 'cash:private-entry-D1')!, {
+      changes: {},
+      decision: 'count_all',
+    })
+    const records = await repeated()
+    expect(records).toMatchObject(Array(2).fill({ repeats: { sent: 2, counted: 2, reason: 'user' } }))
+    expect(records[0].id).toBe(records[1].id)
   })
 
   it('gives each tax entry and refund its own date, next to the grouped payment', async () => {

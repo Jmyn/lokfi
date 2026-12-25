@@ -68,7 +68,15 @@ Lokfi cannot confirm that cash can be spent, because it does not read open order
 | `unknown` | A balance or the amount of an event is not known. `residual` is `null`. |
 | `not_covered` | Lokfi does not receive the entries of this segment |
 
-Everything except `matches` and `expired` is also in `unresolved`.
+Everything except `matches` and `expired` is also in `unresolved`, unless timing settles it.
+
+`timing` of a `difference` row is not `null` if entries that the broker booked on another day explain it. `status: "timing"` is settled: a later balance agreed once they were posted. `possible_timing` is not. `events` names them with the dates in `bookedOn`. Each counts once, on its own date.
+
+`differences` lists what the events did not explain in any complete snapshot, also before `opening`. `lastMatched`, `firstSeen` and `matchedAgain` name the snapshots. All that timing does not settle are in `unresolved` too, also if the balance matched again later. The period from the first to the last of these is provisional unless `status` is `timing`. The rules are in `portfolio-events.md`.
+
+## Repeated entries
+
+A record has `repeats` if the broker sent the same entry more than once: `sent`, `counted` and the `reason`. Events that count a repeat share the `records[].id`. With `reason: "open"` only one counts and the cash total may be too low, so leave out results that depend on it.
 
 ## Distributions and options
 
@@ -115,6 +123,8 @@ The files contain real holdings and amounts. Whoever receives them can read thes
 ## Versions
 
 `schemaVersion` is `major.minor`. A new field raises the minor number, and readers ignore fields they do not know. Anything that an old reader would misread raises the major number, and readers must refuse a major version they do not know. The text export is version 1 and has no version field.
+
+New in 2.1: `records[].repeats`, `reconciliation.rows[].timing` and `reconciliation.differences`.
 
 ## Changing the format
 

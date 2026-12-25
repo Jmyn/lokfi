@@ -307,6 +307,24 @@
                       },
                       "note": {
                         "type": ["string", "null"]
+                      },
+                      "repeats": {
+                        "type": "object",
+                        "description": "Only if the broker sent this entry more than once (since 2.1). Events that share a record have the same values.",
+                        "required": ["sent", "counted", "reason"],
+                        "properties": {
+                          "sent": {
+                            "type": "integer"
+                          },
+                          "counted": {
+                            "type": "integer",
+                            "description": "How many of them are in events"
+                          },
+                          "reason": {
+                            "enum": ["amount", "trades", "balance", "user", "open"],
+                            "description": "amount: a trade needs them. trades: inferred from other trades. balance: the whole ledger adds up to the broker's balance only this way. user: decided by the user. open: not known, counted once"
+                          }
+                        }
                       }
                     }
                   }
@@ -796,6 +814,264 @@
                   "items": {
                     "type": "string",
                     "pattern": "^evt_[0-9a-f]{24}$"
+                  }
+                },
+                "timing": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "description": "For a difference: entries booked on another day than the cash moved (since 2.1)",
+                      "required": ["status", "isExact", "events"],
+                      "properties": {
+                        "status": {
+                          "enum": ["timing", "possible_timing"]
+                        },
+                        "isExact": {
+                          "type": "boolean"
+                        },
+                        "events": {
+                          "type": "array",
+                          "description": "Events that explain it. If isExact is false, more than one choice of them fits.",
+                          "items": {
+                            "type": "object",
+                            "required": ["eventId", "bookedOn", "amount"],
+                            "properties": {
+                              "eventId": {
+                                "type": "string",
+                                "pattern": "^evt_[0-9a-f]{24}$"
+                              },
+                              "bookedOn": {
+                                "type": "array",
+                                "description": "Dates the broker booked its cash on",
+                                "items": {
+                                  "type": "string",
+                                  "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                                }
+                              },
+                              "amount": {
+                                "type": ["number", "null"]
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "differences": {
+            "type": "array",
+            "description": "Differences in all complete snapshots, also before opening (since 2.1)",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "kind",
+                "source",
+                "segment",
+                "currency",
+                "securityKey",
+                "contract",
+                "amount",
+                "status",
+                "lastMatched",
+                "firstSeen",
+                "matchedAgain",
+                "isExact",
+                "events"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^dif_[0-9a-f]{24}$"
+                },
+                "kind": {
+                  "enum": ["cash", "units"]
+                },
+                "source": {
+                  "type": "string"
+                },
+                "segment": {
+                  "type": ["string", "null"]
+                },
+                "currency": {
+                  "type": ["string", "null"]
+                },
+                "securityKey": {
+                  "type": ["string", "null"]
+                },
+                "contract": {
+                  "type": ["string", "null"]
+                },
+                "amount": {
+                  "type": ["number", "null"],
+                  "description": "What the broker had above the events, compared with lastMatched"
+                },
+                "status": {
+                  "enum": ["timing", "possible_timing", "unexplained"]
+                },
+                "lastMatched": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "required": ["snapshotId", "capturedAt", "valuationDate", "readAt"],
+                      "properties": {
+                        "snapshotId": {
+                          "type": "string",
+                          "pattern": "^snp_[0-9a-f]{24}$"
+                        },
+                        "capturedAt": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "format": "date-time"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "valuationDate": {
+                          "type": "string",
+                          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                        },
+                        "readAt": {
+                          "type": "object",
+                          "additionalProperties": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "format": "date-time"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "firstSeen": {
+                  "type": "object",
+                  "required": ["snapshotId", "capturedAt", "valuationDate", "readAt"],
+                  "properties": {
+                    "snapshotId": {
+                      "type": "string",
+                      "pattern": "^snp_[0-9a-f]{24}$"
+                    },
+                    "capturedAt": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "valuationDate": {
+                      "type": "string",
+                      "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                    },
+                    "readAt": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "format": "date-time"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    }
+                  }
+                },
+                "matchedAgain": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "required": ["snapshotId", "capturedAt", "valuationDate", "readAt"],
+                      "properties": {
+                        "snapshotId": {
+                          "type": "string",
+                          "pattern": "^snp_[0-9a-f]{24}$"
+                        },
+                        "capturedAt": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "format": "date-time"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "valuationDate": {
+                          "type": "string",
+                          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                        },
+                        "readAt": {
+                          "type": "object",
+                          "additionalProperties": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "format": "date-time"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "isExact": {
+                  "type": "boolean"
+                },
+                "events": {
+                  "type": "array",
+                  "description": "Events that explain it. If isExact is false, more than one choice of them fits.",
+                  "items": {
+                    "type": "object",
+                    "required": ["eventId", "bookedOn", "amount"],
+                    "properties": {
+                      "eventId": {
+                        "type": "string",
+                        "pattern": "^evt_[0-9a-f]{24}$"
+                      },
+                      "bookedOn": {
+                        "type": "array",
+                        "description": "Dates the broker booked its cash on",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                        }
+                      },
+                      "amount": {
+                        "type": ["number", "null"]
+                      }
+                    }
                   }
                 }
               }

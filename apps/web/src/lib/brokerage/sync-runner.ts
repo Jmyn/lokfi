@@ -182,6 +182,8 @@ function hasNewValues({ failures }: SourceSyncResult): boolean {
 async function recordObservation(db: LokfiDatabase, restoreRevision: string | null): Promise<void> {
   try {
     await captureObservation(db, CONFIGURED_SOURCES, restoreRevision)
+    // The new balances can settle what the entries alone could not.
+    await refreshPortfolioEvents(db)
   } catch (error) {
     console.error('[sync-runner] Could not record a portfolio observation', error)
   }
