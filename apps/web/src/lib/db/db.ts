@@ -58,6 +58,8 @@ export interface DbRule {
 export interface DbSetting {
   key: string
   value: string
+  /** The folder of the automatic export. The browser's permission belongs to this object. */
+  directory?: FileSystemDirectoryHandle
 }
 
 export type DbCustomParserProfile = CustomParserProfile

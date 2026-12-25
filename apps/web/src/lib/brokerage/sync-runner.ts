@@ -6,6 +6,8 @@
  *   2. Save everything that was fetched in one short database transaction.
  *   3. Run follow-up steps that need the saved records, and last of all record
  *      an observation of the whole portfolio.
+ *   4. Start the automatic export, if the user turned it on. The sync does not
+ *      wait for it.
  *
  * IndexedDB commits a transaction as soon as it sits idle, so a transaction
  * must never wait on the network. A category that could not be fetched keeps
@@ -26,6 +28,7 @@ import { getBackupRestoreRevision } from '../db/backup'
 import type { LokfiDatabase } from '../db/db'
 import type { DbBrokerageSyncRun } from '../db/portfolioHistory'
 import { markEventsOutdated, refreshPortfolioEvents } from '../investments/events/portfolioEvents'
+import { exportAfterSync } from '../investments/folderExport/folderExport'
 import { captureObservation } from '../investments/observations'
 import { enrichCdcPositions } from './cdc/cdc-basis-enrichment'
 import { CdcProvider } from './cdc/cdc-provider'
@@ -135,7 +138,7 @@ export async function syncSource(options: SyncSourceOptions): Promise<SourceSync
     const result = await fetchAndSave(options)
     if (hasNewValues(result)) await recordObservation(options.db, restoreRevision)
     return result
-  })
+  }).finally(() => exportAfterSync(options.db))
 }
 
 let lastSync: Promise<unknown> = Promise.resolve()
@@ -312,7 +315,7 @@ export async function syncAllSources(
   onProgress?: (progress: SyncProgress) => void,
   createProvider: typeof createBrokerageProvider = createBrokerageProvider
 ): Promise<AllSourcesSyncResult> {
-  return oneAtATime(() => fetchAndSaveAll(db, onProgress, createProvider))
+  return oneAtATime(() => fetchAndSaveAll(db, onProgress, createProvider)).finally(() => exportAfterSync(db))
 }
 
 async function fetchAndSaveAll(

@@ -7,9 +7,11 @@ import type {
   BrokerageTransaction,
 } from '@lokfi/brokerage-core'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { FakeDirectory, letDatabaseStoreFolders } from '../../test/fakeDirectory'
 import { dumpTables, loadSyntheticProfile } from '../../test/syntheticProfile'
 import { buildBackupPayload, importBackupPayload } from '../db/backup'
 import { db } from '../db/db'
+import { turnOffFolderExport, turnOnFolderExport } from '../investments/folderExport/folderExport'
 import { CdcProvider } from './cdc/cdc-provider'
 import { recomputeCdcBasis } from './cdc/recompute-basis'
 import { CredentialManager } from './credential-manager'
@@ -585,5 +587,27 @@ describe('syncAllSources', () => {
   it('reports that nothing is set up without credentials', async () => {
     await db.brokerageCredentials.clear()
     expect(await syncAllSources(db)).toEqual({ anyCredentials: false, synced: [], errors: [] })
+  })
+})
+
+describe('automatic export', () => {
+  it('starts after a complete sync, and a failing folder does not make the sync look failed', async () => {
+    await Promise.all(db.tables.map((table) => table.clear()))
+    const restoreClone = letDatabaseStoreFolders()
+    try {
+      const folder = new FakeDirectory()
+      await turnOnFolderExport(db, folder.asHandle(), 7)
+      await syncSource({ db, provider: fakeBroker(), mode: 'full' })
+      await vi.waitFor(() => expect(folder.written).toHaveLength(3))
+
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      const broken = new FakeDirectory()
+      broken.exists = false
+      await turnOnFolderExport(db, broken.asHandle(), 7)
+      expect((await syncSource({ db, provider: fakeBroker(), mode: 'full' })).failures).toEqual([])
+    } finally {
+      await turnOffFolderExport(db)
+      restoreClone()
+    }
   })
 })

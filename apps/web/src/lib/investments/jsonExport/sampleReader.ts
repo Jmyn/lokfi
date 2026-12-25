@@ -148,3 +148,86 @@ export function isMatchingPair(text: string, json: unknown): boolean {
   const exportedAt = text.match(/^Exported at: (.+)$/m)?.[1]
   return exportedAt !== undefined && exportedAt === (json as ExportFile).export.exportedAt
 }
+
+// ── Reading a folder ────────────────────────────────────────────────────────
+
+/** How to reach a folder. A cloud drive has the same two calls, usually named "list" and "download". */
+export interface FolderAccess {
+  /** One page of file names. `next` is missing on the last page. */
+  list(page?: string): Promise<{ names: string[]; next?: string }>
+  open(name: string): Promise<string | Uint8Array>
+}
+
+export interface FolderResult extends ReadResult {
+  /** The newest file with holdings, totals and strategies */
+  current: { name: string; file: ExportFile } | null
+  /** The text file of the same moment as `current`. It shows the same data, so do not add it. */
+  matchingText: string | null
+  /** Text files of other moments: separate observations that can be compared, but never added */
+  otherTexts: string[]
+  /** Exports that could not be used, for example because a download was cut */
+  skipped: Array<{ name: string; reason: string }>
+}
+
+/** The number is there when the name was taken: by Lokfi, or by a browser that saved a download. */
+const EXPORT_NAME = /^lokfi-portfolio-(history-)?\d{4}-\d{2}-\d{2}(?: ?\(\d+\))?\.(json|txt)$/
+
+/**
+ * Build everything from the files in a folder. Go through the whole list
+ * instead of searching, because a search can leave out JSON files. Other files,
+ * such as backups, are never opened.
+ */
+export async function readFolder({ list, open }: FolderAccess): Promise<FolderResult> {
+  const names: string[] = []
+  let page: string | undefined
+  do {
+    const answer = await list(page)
+    names.push(...answer.names)
+    page = answer.next
+  } while (page !== undefined)
+  const textOf = async (name: string) => {
+    const contents = await open(name)
+    return typeof contents === 'string' ? contents : new TextDecoder('utf-8', { fatal: true }).decode(contents)
+  }
+
+  const skipped: FolderResult['skipped'] = []
+  const skip = (name: string, error: unknown) =>
+    skipped.push({ name, reason: error instanceof Error ? error.message : String(error) })
+
+  const files: Array<{ name: string; file: ExportFile }> = []
+  for (const name of names.filter((name) => EXPORT_NAME.test(name) && name.endsWith('.json'))) {
+    try {
+      files.push({ name, file: JSON.parse(await textOf(name)) })
+    } catch (error) {
+      skip(name, error)
+    }
+  }
+  // The time inside decides, never the one in the name or of the file. A history file goes before the current one.
+  const orderOf = ({ file }: { file: ExportFile }) => `${file?.export?.exportedAt} ${file?.kind === 'history' ? 0 : 1}`
+  files.sort((a, b) => (orderOf(a) < orderOf(b) ? -1 : 1))
+
+  let result: ReadResult = { store: emptyStore(), gaps: [] }
+  let current: FolderResult['current'] = null
+  for (const { name, file } of files) {
+    try {
+      result = await readExport(result.store, file)
+      if (file.kind === 'current') current = { name, file }
+    } catch (error) {
+      skip(name, error)
+    }
+  }
+  // The snapshot of a profile with other codes does not belong to these months
+  if (current && current.file.export.idSpace !== result.store.idSpace) current = null
+
+  const texts = names.filter((name) => EXPORT_NAME.test(name) && name.endsWith('.txt'))
+  const matching: string[] = []
+  for (const name of current ? texts : []) {
+    try {
+      if (isMatchingPair(await textOf(name), current?.file)) matching.push(name)
+    } catch (error) {
+      skip(name, error)
+    }
+  }
+  const matchingText = matching[0] ?? null
+  return { ...result, current, matchingText, otherTexts: texts.filter((name) => !matching.includes(name)), skipped }
+}

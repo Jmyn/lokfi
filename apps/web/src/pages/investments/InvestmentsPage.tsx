@@ -13,6 +13,7 @@ import { ClosedPositionsTab } from './ClosedPositionsTab'
 import { CurrencySelector } from './CurrencySelector'
 import { DividendsTab } from './DividendsTab'
 import { ExportPortfolioButton } from './ExportPortfolioButton'
+import { FolderExportPanel } from './FolderExportPanel'
 import { HoldingsTab } from './HoldingsTab'
 import { InvestmentsTabs } from './InvestmentsTabs'
 import { InvestmentsTransactionsTab } from './InvestmentsTransactionsTab'
@@ -205,6 +206,7 @@ export function InvestmentsPage() {
       <SyncProgressBar progress={syncProgress} syncing={syncing} />
 
       <ExportPortfolioButton syncing={syncing} />
+      <FolderExportPanel syncing={syncing} />
 
       {/* No data CTA */}
       {hasCredentials === 0 && (
