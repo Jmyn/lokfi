@@ -92,6 +92,38 @@ it('allows cancellation and deletes only the filtered bank rows after confirmati
   expect(screen.queryByText('Delete selected')).not.toBeInTheDocument()
 })
 
+const pets = { id: 'pets', name: 'Pets', color: '#abcdef', isIncome: false }
+
+it('rejects a bulk category deleted after selection', async () => {
+  await db.categories.add(pets)
+  render(<TransactionsPage />)
+  fireEvent.click(await screen.findByLabelText(/Select CAFE from ocbc-credit/))
+  fireEvent.click(screen.getByText(/Pick a category/))
+  fireEvent.click(await screen.findByRole('button', { name: 'Pets' }))
+  await act(async () => {
+    await db.categories.delete(pets.id)
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+  await screen.findByText(/Choose another category/)
+  expect(await db.transactions.get(pdf.id)).toEqual(pdf)
+  expect(screen.getByRole('button', { name: 'Apply' })).toBeDisabled()
+})
+
+it('rejects a suggested rule when its category was deleted in another tab', async () => {
+  await db.categories.add(pets)
+  render(<TransactionsPage />)
+  fireEvent.click((await screen.findAllByText('+ Categorise'))[0])
+  fireEvent.click(await screen.findByRole('button', { name: 'Pets' }))
+  await screen.findByText(/Create Rule/)
+  await act(async () => {
+    await db.transactions.where('manualCategory').equals(pets.id).modify({ manualCategory: undefined })
+    await db.categories.delete(pets.id)
+  })
+  fireEvent.click(screen.getByText(/Create Rule/))
+  await screen.findByText(/No rule was created/)
+  expect(await db.rules.count()).toBe(0)
+})
+
 it('bulk categorisation skips a selected row deleted before the write', async () => {
   render(<TransactionsPage />)
   fireEvent.click(await screen.findByLabelText(/Select CAFE from ocbc-credit/))
@@ -106,6 +138,7 @@ it('bulk categorisation skips a selected row deleted before the write', async ()
   try {
     fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
     await waitFor(() => expect(screen.queryByText('Delete selected')).not.toBeInTheDocument())
+    await screen.findByText('2 total')
     expect(await db.transactions.get(pdf.id)).toBeUndefined()
     expect((await db.transactions.get('second'))?.manualCategory).toBe('cat_transport')
     expect(await db.transactions.get(csv.id)).toEqual(csv)
