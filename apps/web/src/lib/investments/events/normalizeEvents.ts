@@ -10,6 +10,7 @@ import type {
   DbPortfolioEvent,
   DbPortfolioEventLink,
   DbPortfolioEventOverride,
+  EntryRepeats,
   EventReview,
   PortfolioEventType,
   RecordRef,
@@ -18,12 +19,23 @@ import { parseOcc, tradeDate } from '../exportPortfolioActivity'
 import { recordFinder, refId } from './eventRecords'
 
 /** Increase when the rules change, so stored events are rebuilt */
-export const EVENT_RULES_VERSION = 5
+export const EVENT_RULES_VERSION = 6
 
 export interface EventInput {
   transactions: BrokerageTransaction[]
   fundDetails: BrokerageFundDetail[]
   overrides: DbPortfolioEventOverride[]
+  /** Cash the broker reported in complete snapshots, which can show how often a repeated entry counts */
+  balances?: LedgerBalance[]
+}
+
+/** Cash of the segment that a broker's ledger covers */
+export interface LedgerBalance {
+  source: string
+  currency: string
+  /** Trading date of the snapshot */
+  date: string
+  amount: number
 }
 
 export interface NormalizedEvents {
@@ -40,6 +52,8 @@ const POSTING_DAYS = 3
 /** Crypto.com stamps the entries of one trade or conversion at nearly the same time */
 const SAME_MOMENT_MS = 5000
 const CENT = 0.02
+/** Only noise: the whole ledger has to agree with the balance to the cent */
+const LEDGER_SUM_TOLERANCE = 0.005
 const OPTION_MULTIPLIER = 100
 const MAX_SPLIT_POSTINGS = 12
 /** So many trades must agree before identical entries of a broker are no longer a question */
@@ -59,13 +73,13 @@ export const securityKeyOf = (symbol: string, secType: SecurityType = 'STK') =>
 /** Broker records that together form one event */
 interface Draft {
   event: DbPortfolioEvent
-  refs: RecordRef[]
+  refs: Array<RecordRef & { repeats?: EntryRepeats }>
 }
 
 const fillRef = (t: BrokerageTransaction): RecordRef => ({ recordTable: 'brokerageTransactions', recordId: t.id })
 const cashRef = (d: BrokerageFundDetail): RecordRef => ({ recordTable: 'brokerageFundDetails', recordId: d.id })
 
-export function normalizeEvents({ transactions, fundDetails, overrides }: EventInput): NormalizedEvents {
+export function normalizeEvents({ transactions, fundDetails, overrides, balances = [] }: EventInput): NormalizedEvents {
   const fills = [...transactions].sort(byId)
   const details = [...fundDetails].sort(byId)
   const decisions = readDecisions(overrides, fills, details)
@@ -73,7 +87,7 @@ export function normalizeEvents({ transactions, fundDetails, overrides }: EventI
     const ofSource = <T extends { source: string }>(rows: T[]) => rows.filter((row) => row.source === source)
     return source === 'cdc'
       ? cryptoEvents(ofSource(fills), ofSource(details))
-      : ledgerEvents(ofSource(fills), ofSource(details), decisions)
+      : ledgerEvents(ofSource(fills), ofSource(details), decisions, ofSource(balances))
   })
 
   const events = drafts.map(({ event }) => withoutUndefined(event))
@@ -101,6 +115,8 @@ interface Decisions {
   settled: Set<string>
   countAll: Set<string>
   countOnce: Set<string>
+  /** Events the user corrected or confirmed */
+  answeredEvents: Set<string>
 }
 
 function readDecisions(
@@ -115,6 +131,7 @@ function readDecisions(
     settled: new Set(),
     countAll: new Set(),
     countOnce: new Set(),
+    answeredEvents: new Set(overrides.map(({ eventId }) => eventId)),
   }
   for (const { decision, reviewed, records = [] } of overrides) {
     const countsOnce = !decision && reviewed?.includes('repeated_entry')
@@ -265,7 +282,7 @@ function pairConversions(drafts: Draft[], sameTime: (a: string, b: string) => bo
 // ── Brokers with a cash ledger (Tiger) ──────────────────────────────────────
 
 /** Tiger's ledger covers the securities segment only */
-const LEDGER_SEGMENT = 'SEC'
+export const LEDGER_SEGMENT = 'SEC'
 
 export function segmentOf(secType: SecurityType | undefined): string {
   if (secType === 'FUT' || secType === 'FOP') return 'FUT'
@@ -380,7 +397,55 @@ function missingRepeats({ fill, gross, tolerance }: FillFacts, group: Posting[],
   return []
 }
 
-function ledgerEvents(fills: BrokerageTransaction[], details: BrokerageFundDetail[], decisions: Decisions): Draft[] {
+/** Whether all repeats of an entry count or none, and what shows it */
+interface RepeatVerdict {
+  countAll: boolean
+  reason: 'trades' | 'balance' | 'user'
+}
+
+/** What trading itself produces. Trades say nothing about how often a deposit or a dividend was paid. */
+const FOLLOWS_TRADES = new Set<PortfolioEventType>(['BUY', 'SELL', 'FEE', 'REBATE', 'CURRENCY_EXCHANGE'])
+
+/**
+ * If the whole ledger adds up to the broker's balance with all open repeats, they
+ * are real, and if it does without them, they are copies. `openCount` is the
+ * number of repeats of an entry that nothing has settled yet.
+ */
+function judgeByBalance(
+  details: BrokerageFundDetail[],
+  balances: LedgerBalance[],
+  countOf: (detail: BrokerageFundDetail) => number,
+  openCount: (detail: BrokerageFundDetail) => number
+): Map<string, RepeatVerdict> {
+  const found = new Map<string, Set<boolean>>()
+  const ledger = details.filter(({ segType = LEDGER_SEGMENT }) => segType === LEDGER_SEGMENT)
+  const inQuestion = new Set(ledger.filter((d) => openCount(d) > 0).map((d) => d.currency))
+  for (const { currency, date, amount } of balances) {
+    if (!inQuestion.has(currency)) continue
+    const rows = ledger.filter((d) => d.currency === currency && d.businessDate.slice(0, 10) <= date)
+    const open = rows.filter((d) => openCount(d) > 0)
+    const once = rows.reduce((sum, d) => sum + d.amount * countOf(d), 0)
+    const repeated = open.reduce((sum, d) => sum + d.amount * openCount(d), 0)
+    // Repeats that cancel each other out fit either way, which shows nothing.
+    if (Math.abs(repeated) <= LEDGER_SUM_TOLERANCE * 2) continue
+    for (const countAll of [true, false]) {
+      if (Math.abs(once + (countAll ? repeated : 0) - amount) > LEDGER_SUM_TOLERANCE) continue
+      for (const { id } of open) found.set(id, (found.get(id) ?? new Set()).add(countAll))
+    }
+  }
+  return new Map(
+    [...found].flatMap(([id, answers]) =>
+      answers.size === 1 ? [[id, { countAll: answers.has(true), reason: 'balance' as const }] as const] : []
+    )
+  )
+}
+
+function ledgerEvents(
+  fills: BrokerageTransaction[],
+  details: BrokerageFundDetail[],
+  decisions: Decisions,
+  balances: LedgerBalance[]
+): Draft[] {
   const facts = fills.map(fillFacts)
   /** Without the repeats of an entry that the user counts once: nothing may use those. */
   const repeatIdsOf = (detail: BrokerageFundDetail) =>
@@ -530,6 +595,36 @@ function ledgerEvents(fills: BrokerageTransaction[], details: BrokerageFundDetai
   const areReal = needed >= MIN_REPEAT_EVIDENCE && spare === 0
   const areCopies = spare >= MIN_REPEAT_EVIDENCE && needed === 0
 
+  /** Repeats that a fill needed, by entry */
+  const explained = new Map<string, { count: number; byUser: boolean }>()
+  for (const [fillId, group] of matched) {
+    for (const { detail, isRepeat } of group) {
+      if (!isRepeat) continue
+      const before = explained.get(detail.id)
+      explained.set(detail.id, {
+        count: (before?.count ?? 0) + 1,
+        byUser: before?.byUser || answered.has(fillId),
+      })
+    }
+  }
+  const openRepeats = (detail: BrokerageFundDetail) =>
+    repeatIdsOf(detail).length - (explained.get(detail.id)?.count ?? 0)
+  const settledVerdict = (detail: BrokerageFundDetail): RepeatVerdict | undefined => {
+    if (decisions.countAll.has(detail.id)) return { countAll: true, reason: 'user' }
+    if ((areReal || areCopies) && FOLLOWS_TRADES.has(eventType(detail))) return { countAll: areReal, reason: 'trades' }
+    // The user already treated a repeat as an event of its own.
+    if (repeatIdsOf(detail).some((id) => decisions.answeredEvents.has(`cash:${id}`)))
+      return { countAll: true, reason: 'user' }
+    return undefined
+  }
+  const byBalance = judgeByBalance(
+    details,
+    balances,
+    (d) => 1 + (explained.get(d.id)?.count ?? 0) + (settledVerdict(d)?.countAll ? openRepeats(d) : 0),
+    (d) => (settledVerdict(d) ? 0 : openRepeats(d))
+  )
+  const verdictOf = (detail: BrokerageFundDetail) => settledVerdict(detail) ?? byBalance.get(detail.id)
+
   // 2. Build one event for each fill.
   const drafts: Draft[] = []
   const lastEntry = details.reduce((last, d) => (d.businessDate > last ? d.businessDate : last), '').slice(0, 10)
@@ -627,7 +722,7 @@ function ledgerEvents(fills: BrokerageTransaction[], details: BrokerageFundDetai
         const parts = [rival, ...otherParts(fact, rival)]
         const extra = repeatsFor(fact, parts)
         const sum = (rows: Posting[]) => tidy(rows.reduce((total, p) => total + p.detail.amount, 0))
-        const isCounted = (p: Posting) => areReal || decisions.countAll.has(p.detail.id)
+        const isCounted = (p: Posting) => verdictOf(p.detail)?.countAll ?? false
         const repeats =
           extra.length > 0 ? { amount: sum(extra), added: sum(extra.filter((p) => !isCounted(p))) } : undefined
         parts.forEach((part, i) => {
@@ -681,7 +776,11 @@ function ledgerEvents(fills: BrokerageTransaction[], details: BrokerageFundDetai
     }
   }
 
-  const feeRows = attributeFees(drafts, details, matched, (detail) => (areReal ? repeatIdsOf(detail) : []))
+  const feeRows = attributeFees(drafts, details, matched, (detail) => {
+    const verdict = verdictOf(detail)
+    // An entry the user answered about stays the event that the answer is for.
+    return verdict?.countAll && (areReal || verdict.reason !== 'user') ? repeatIdsOf(detail) : []
+  })
   for (const detail of details) {
     const isTrade = detail.classifiedType === 'TRADE'
     const open = postings.filter((p) => p.detail === detail && openPostings.has(p))
@@ -698,13 +797,38 @@ function ledgerEvents(fills: BrokerageTransaction[], details: BrokerageFundDetai
     // Repeats that a fill has already explained are not in question.
     const repeats = isTrade ? open.filter((p) => p.isRepeat).map((p) => p.id) : repeatIdsOf(detail)
     if (repeats.length === 0) continue
-    if (decisions.countAll.has(detail.id) || areReal) {
+    const verdict = verdictOf(detail)
+    if (verdict?.countAll) {
       const extra = repeats.map((id) => draftOf(detail, id))
       drafts.push(...extra)
-      if (isTrade && !decisions.countAll.has(detail.id)) for (const draft of extra) flag(draft, { kind: 'no_fill' })
-    } else if (!areCopies) {
+      if (isTrade && verdict.reason !== 'user') for (const draft of extra) flag(draft, { kind: 'no_fill' })
+    } else if (!verdict) {
       const holder = drafts.find(({ refs }) => refs.some((ref) => refId(ref) === refId(cashRef(detail))))
       if (holder) flag(holder, { kind: 'repeated_entry' })
+    }
+  }
+
+  // Say on every link to a repeated entry how often it counts and why.
+  const repeatsOf = new Map<string, EntryRepeats>()
+  for (const detail of details) {
+    if (!detail.repeatIds?.length) continue
+    const byFill = explained.get(detail.id)
+    const open = openRepeats(detail)
+    const verdict = verdictOf(detail)
+    let reason: EntryRepeats['reason']
+    if (decisions.countOnce.has(detail.id)) reason = 'user'
+    else if (open > 0) reason = verdict?.reason ?? 'open'
+    else reason = byFill?.byUser ? 'user' : 'amount'
+    repeatsOf.set(detail.id, {
+      sent: detail.repeatIds.length + 1,
+      counted: 1 + (byFill?.count ?? 0) + (verdict?.countAll ? open : 0),
+      reason,
+    })
+  }
+  for (const { refs } of drafts) {
+    for (const ref of refs) {
+      const repeats = ref.recordTable === 'brokerageFundDetails' ? repeatsOf.get(ref.recordId) : undefined
+      if (repeats) ref.repeats = repeats
     }
   }
 

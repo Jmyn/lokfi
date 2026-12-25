@@ -413,6 +413,99 @@ describe('identical cash entries the broker could not tell apart', () => {
     })
   })
 
+  describe('of payments', () => {
+    const fills = ['1', '2', '3'].map((id) => fill(id, { symbol: `S${id}` }))
+    /** Three trades that need their repeats: 3000 paid */
+    const trades = fills.map((f, i) => bought(`${i}`, -500, { symbol: f.symbol, repeatIds: [`tiger_fund_${i}b`] }))
+    const deposit = entry('dep', 'DEPOSIT_WITHDRAWAL', 5000, { repeatIds: ['tiger_fund_dep2'] })
+    const refund = entry('ref', 'DIVIDEND_TAX', 20, { symbol: 'S1', repeatIds: ['tiger_fund_ref2'] })
+    const balance = (amount: number, date = '2026-06-10') => ({ source: 'tiger', currency: 'USD', date, amount })
+    const withBalance = (details: BrokerageFundDetail[], ...balances: ReturnType<typeof balance>[]) =>
+      normalizeEvents({ transactions: fills, fundDetails: [...trades, ...details], overrides: [], balances })
+    const repeatsOf = ({ links }: ReturnType<typeof normalizeEvents>, id: string) =>
+      links.filter((link) => link.recordId === id).map(({ repeats }) => repeats)
+
+    it.each([
+      ['deposit', deposit],
+      ['tax refund', refund],
+    ])('keep a repeated %s open, although trades show that repeats are real', (_name, payment) => {
+      const result = run(fills, [...trades, payment])
+      expect(cashOf(result.events)).toBe(-3000 + payment.amount)
+      expect(questions(result.events)).toEqual(['repeated_entry'])
+      expect(repeatsOf(result, payment.id)).toEqual([{ sent: 2, counted: 1, reason: 'open' }])
+      expect(repeatsOf(result, 'tiger_fund_1')).toEqual([{ sent: 2, counted: 2, reason: 'amount' }])
+    })
+
+    it('do not drop a repeated deposit because trades show copies', () => {
+      const copies = trades.map((trade) => ({ ...trade, amount: -1000 }))
+      expect(questions(run(fills, [...copies, deposit]).events)).toEqual(['repeated_entry'])
+    })
+
+    it('count all if only then the whole ledger adds up to the balance', () => {
+      const result = withBalance([deposit, refund], balance(-3000 + 10000 + 40))
+      expect(cashOf(result.events)).toBe(7040)
+      expect(questions(result.events)).toEqual([])
+      expect(repeatsOf(result, deposit.id)).toEqual(Array(2).fill({ sent: 2, counted: 2, reason: 'balance' }))
+    })
+
+    it('count once if the whole ledger adds up without them', () => {
+      const result = withBalance([deposit, refund], balance(-3000 + 5000 + 20))
+      expect(cashOf(result.events)).toBe(2020)
+      expect(questions(result.events)).toEqual([])
+      expect(repeatsOf(result, deposit.id)).toEqual([{ sent: 2, counted: 1, reason: 'balance' }])
+    })
+
+    it.each([
+      ['only one of them fits', [balance(-3000 + 10000 + 20)]],
+      ['the balance has another reason to differ', [balance(7040.03)]],
+      ['two balances disagree', [balance(7040), balance(2020, '2026-06-11')]],
+      ['the balance is from before the entries', [balance(7040, '2026-06-09')]],
+    ])('stay open if %s', (_name, balances) => {
+      const { events } = withBalance([deposit, refund], ...balances)
+      expect(questions(events)).toEqual(['repeated_entry', 'repeated_entry'])
+    })
+
+    it('stay open if they cancel out, so the balance fits either way', () => {
+      const back = entry('out', 'DEPOSIT_WITHDRAWAL', -5000, { repeatIds: ['tiger_fund_out2'] })
+      expect(questions(withBalance([deposit, back], balance(-3000)).events)).toHaveLength(2)
+    })
+
+    it('follow an answer, whatever the balance shows', () => {
+      const answer: DbPortfolioEventOverride = {
+        id: 'o',
+        eventId: `cash:${deposit.id}`,
+        changes: {},
+        reviewed: ['repeated_entry'],
+        records: [{ recordTable: 'brokerageFundDetails', recordId: deposit.id, key: '' }],
+        createdAt: '2026-06-20T00:00:00.000Z',
+      }
+      const once = normalizeEvents({
+        transactions: fills,
+        fundDetails: [...trades, deposit],
+        overrides: [answer],
+        balances: [balance(7000)],
+      })
+      expect(cashOf(once.events)).toBe(2000)
+      expect(repeatsOf(once, deposit.id)).toEqual([{ sent: 2, counted: 1, reason: 'user' }])
+      const all = run(fills, [...trades, deposit], [{ ...answer, decision: 'count_all' }])
+      expect(cashOf(all.events)).toBe(7000)
+      expect(questions(all.events)).toEqual([])
+    })
+
+    it('keep a repeat that the user corrected when it counted as its own event', () => {
+      const corrected: DbPortfolioEventOverride = {
+        id: 'o',
+        eventId: 'cash:tiger_fund_dep2',
+        changes: { netAmount: 4000 },
+        records: [{ recordTable: 'brokerageFundDetails', recordId: deposit.id, key: '' }],
+        createdAt: '2026-06-20T00:00:00.000Z',
+      }
+      const { events } = run(fills, [...trades, deposit], [corrected])
+      expect(get(events, 'cash:tiger_fund_dep2')).toBeDefined()
+      expect(questions(events)).toEqual([])
+    })
+  })
+
   it('need no question when a second fill explains the repeat', () => {
     const { events } = run([fill('1'), fill('2')], [bought('1', -1000, { repeatIds: ['tiger_fund_2'] })])
     expect(cashOf(events)).toBe(-2000)

@@ -77,6 +77,39 @@ beforeEach(async () => {
 })
 
 describe('events after a sync', () => {
+  it('settle a repeated deposit once a complete snapshot shows the balance', async () => {
+    const deposit = entry('5', 'Funds Transfer In', 700, {
+      classifiedType: 'DEPOSIT_WITHDRAWAL',
+      repeatIds: ['tiger_fund_6'],
+    })
+    await sync([], [deposit])
+    expect((await event('cash:tiger_fund_5')).review).toEqual([{ kind: 'repeated_entry' }])
+
+    await db.portfolioObservations.add({
+      id: 'o1',
+      capturedAt: '2026-06-10T22:00:00.000Z',
+      valuationDate: '2026-06-10',
+      status: 'complete',
+      syncRunIds: [],
+      nav: {},
+    })
+    await db.portfolioObservationCash.add({
+      observationId: 'o1',
+      accountId: 'a',
+      source: 'tiger',
+      segType: 'SEC',
+      currency: 'USD',
+      balance: 1400,
+    })
+    await refreshPortfolioEvents(db)
+    const { events } = await loadPortfolioEvents(db)
+    expect(events.map(({ id, review }) => [id, review])).toEqual([
+      ['cash:tiger_fund_5', undefined],
+      ['cash:tiger_fund_6', undefined],
+    ])
+    expect(events[0].records).toMatchObject([{ repeats: { sent: 2, counted: 2, reason: 'balance' } }])
+  })
+
   it('stay the same however often the same records arrive, in any order', async () => {
     await sync(FILLS, ENTRIES)
     const once = await eventTables()
@@ -99,7 +132,7 @@ describe('events after a sync', () => {
 
   it('are rebuilt after a sync was interrupted before they were', async () => {
     await sync(FILLS, ENTRIES)
-    const open = vi.spyOn(db.portfolioEvents, 'bulkPut').mockRejectedValueOnce(new Error('tab closed'))
+    const open = vi.spyOn(db.portfolioEvents, 'bulkPut').mockRejectedValue(new Error('tab closed'))
     const more = entry('4', 'Dividend', 5)
     const result = await sync(FILLS, [...ENTRIES, more])
     open.mockRestore()

@@ -1,4 +1,4 @@
-import type { EventReviewKind } from '../../db/portfolioHistory'
+import type { EntryRepeats, EventReviewKind } from '../../db/portfolioHistory'
 import { valueOfFill } from './normalizeEvents'
 import type { Correction, EffectiveEvent, EventRecord } from './portfolioEvents'
 
@@ -51,6 +51,18 @@ const cashFinding = (entry: EventRecord): Finding[] =>
 
 export const repeatCount = (event: EffectiveEvent) =>
   event.records.reduce((count, { record }) => count + (('repeatIds' in record && record.repeatIds?.length) || 0), 0)
+
+const REPEAT_REASONS: Record<EntryRepeats['reason'], string> = {
+  amount: 'the amount of the trade needs them',
+  trades: 'your other trades show how your broker repeats entries',
+  balance: 'only then do all entries add up to the cash your broker reports',
+  user: 'you decided this',
+  open: 'not settled yet',
+}
+
+/** How often a repeated entry counts, and why */
+export const describeRepeats = ({ sent, counted, reason }: EntryRepeats) =>
+  `Sent ${sent} times, ${counted === sent ? 'all counted' : `${counted} counted`}: ${REPEAT_REASONS[reason]}`
 
 /** One answer settles all questions of an event, so the one that changes the most is asked first. */
 const FIRST: EventReviewKind[] = ['possible_same_trade', 'repeated_entry', 'unclassified']
@@ -212,7 +224,7 @@ function describe(
       )[0]
       return {
         title: `Did this happen once or ${copies} times?`,
-        explanation: `Your broker sent this entry ${copies} times with the same details. Lokfi counts it once until you decide.`,
+        explanation: `Your broker sent this entry ${copies} times with the same details. Your cash balance does not show yet which is right, so Lokfi counts it once until you decide.`,
         findings: [],
         answers: [
           { label: 'Count once', effect: `Keeps ${format(single)} and ignores the copies.` },

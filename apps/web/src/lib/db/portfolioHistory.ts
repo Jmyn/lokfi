@@ -122,6 +122,20 @@ export interface DbPortfolioEventLink {
   eventId: string
   recordTable: BrokerRecordTable
   recordId: string
+  /** Set if the broker sent this entry more than once. All events of the entry have the same values. */
+  repeats?: EntryRepeats
+}
+
+/** How often an entry was sent, how many of these count, and what shows that */
+export interface EntryRepeats {
+  sent: number
+  counted: number
+  /**
+   * `amount`: a trade needs them to add up. `trades`: inferred from other trades.
+   * `balance`: the whole ledger adds up to the broker's balance only this way.
+   * `user`: decided in Review. `open`: not known, so they count once.
+   */
+  reason: 'amount' | 'trades' | 'balance' | 'user' | 'open'
 }
 
 /** A manual correction. Survives syncs, full syncs and restores. */

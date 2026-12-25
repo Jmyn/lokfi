@@ -13,10 +13,11 @@ import type {
   DbPortfolioEvent,
   DbPortfolioEventLink,
   DbPortfolioEventOverride,
+  EntryRepeats,
   RecordRef,
 } from '../../db/portfolioHistory'
 import { recordFinder, refId } from './eventRecords'
-import { EVENT_RULES_VERSION, normalizeEvents } from './normalizeEvents'
+import { EVENT_RULES_VERSION, LEDGER_SEGMENT, type LedgerBalance, normalizeEvents } from './normalizeEvents'
 
 const stateKey = (source: string) => `portfolio-events:${source}`
 
@@ -43,8 +44,30 @@ export async function refreshPortfolioEvents(db: LokfiDatabase): Promise<void> {
   }
 }
 
-/** Events are up to date for these rules and this restored backup */
-const currentState = async (db: LokfiDatabase) => `${EVENT_RULES_VERSION}|${await getBackupRestoreRevision(db)}`
+/** Events are up to date for these rules, this restored backup and these balances */
+async function currentState(db: LokfiDatabase): Promise<string> {
+  const latest = await db.portfolioObservations
+    .orderBy('capturedAt')
+    .reverse()
+    .filter(({ status }) => status === 'complete')
+    .first()
+  return [EVENT_RULES_VERSION, await getBackupRestoreRevision(db), latest?.id ?? ''].join('|')
+}
+
+/** Cash in complete snapshots, for the segment that the ledger covers */
+export async function readLedgerBalances(db: LokfiDatabase): Promise<LedgerBalance[]> {
+  const observations = await db.portfolioObservations.where('status').equals('complete').toArray()
+  const dates = new Map(observations.map(({ id, valuationDate }) => [id, valuationDate]))
+  const rows = await db.portfolioObservationCash
+    .where('observationId')
+    .anyOf([...dates.keys()])
+    .toArray()
+  return rows.flatMap(({ observationId, source, segType, currency, balance }) =>
+    segType === LEDGER_SEGMENT && balance !== undefined
+      ? [{ source, currency, date: dates.get(observationId) ?? '', amount: balance }]
+      : []
+  )
+}
 
 /** Replace a source's events in one transaction. Rows that did not change are not written. */
 export async function rebuildEvents(db: LokfiDatabase, source: string): Promise<void> {
@@ -56,6 +79,8 @@ export async function rebuildEvents(db: LokfiDatabase, source: string): Promise<
       db.portfolioEvents,
       db.portfolioEventLinks,
       db.portfolioEventOverrides,
+      db.portfolioObservations,
+      db.portfolioObservationCash,
       db.settings,
     ],
     async () => {
@@ -63,6 +88,7 @@ export async function rebuildEvents(db: LokfiDatabase, source: string): Promise<
         transactions: await db.brokerageTransactions.where('source').equals(source).toArray(),
         fundDetails: await db.brokerageFundDetails.where('source').equals(source).toArray(),
         overrides: await db.portfolioEventOverrides.toArray(),
+        balances: await readLedgerBalances(db),
       })
 
       const storedEvents = await db.portfolioEvents.where('source').equals(source).toArray()
@@ -76,12 +102,14 @@ export async function rebuildEvents(db: LokfiDatabase, source: string): Promise<
       const eventIds = new Set(events.map((event) => event.id))
       const linkIds = new Set(links.map(linkId))
       const before = new Map(storedEvents.map((event) => [event.id, JSON.stringify(event)]))
-      const linksBefore = new Set(storedLinks.map(linkId))
+      const linksBefore = new Map(storedLinks.map((link) => [linkId(link), JSON.stringify(link.repeats)]))
 
       await db.portfolioEvents.bulkDelete([...before.keys()].filter((id) => !eventIds.has(id)))
       await db.portfolioEventLinks.bulkDelete(storedLinks.filter((l) => !linkIds.has(linkId(l))).map(linkKey) as never)
       await db.portfolioEvents.bulkPut(events.filter((event) => before.get(event.id) !== JSON.stringify(event)))
-      await db.portfolioEventLinks.bulkPut(links.filter((link) => !linksBefore.has(linkId(link))))
+      await db.portfolioEventLinks.bulkPut(
+        links.filter((l) => !linksBefore.has(linkId(l)) || linksBefore.get(linkId(l)) !== JSON.stringify(l.repeats))
+      )
       await db.settings.put({ key: stateKey(source), value: await currentState(db) })
     }
   )
@@ -99,7 +127,7 @@ export interface EffectiveEvent extends DbPortfolioEvent {
 
 export type EventRecord =
   | { recordTable: 'brokerageTransactions'; record: BrokerageTransaction }
-  | { recordTable: 'brokerageFundDetails'; record: BrokerageFundDetail }
+  | { recordTable: 'brokerageFundDetails'; record: BrokerageFundDetail; repeats?: EntryRepeats }
 
 export interface PortfolioEvents {
   /** Newest first */
@@ -158,13 +186,13 @@ export function applyOverrides(
 
   const fillById = new Map(fills.map((row) => [row.id, row]))
   const detailById = new Map(details.map((row) => [row.id, row]))
-  const recordOf = ({ recordTable, recordId }: RecordRef): EventRecord[] => {
+  const recordOf = ({ recordTable, recordId, repeats }: RecordRef & { repeats?: EntryRepeats }): EventRecord[] => {
     if (recordTable === 'brokerageTransactions') {
       const record = fillById.get(recordId)
       return record ? [{ recordTable, record }] : []
     }
     const record = detailById.get(recordId)
-    return record ? [{ recordTable, record }] : []
+    return record ? [{ recordTable, record, ...(repeats && { repeats }) }] : []
   }
   const recordsOf = new Map<string, EventRecord[]>()
   for (const link of links) {
@@ -254,6 +282,8 @@ const correctionTables = (db: LokfiDatabase) => [
   db.portfolioEvents,
   db.portfolioEventLinks,
   db.portfolioEventOverrides,
+  db.portfolioObservations,
+  db.portfolioObservationCash,
   db.settings,
 ]
 

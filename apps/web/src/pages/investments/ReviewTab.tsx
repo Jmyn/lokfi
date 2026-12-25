@@ -12,13 +12,18 @@ import {
   saveCorrections,
 } from '../../lib/investments/events/portfolioEvents'
 import { type QuestionGroup, groupQuestions, rawTypeOf } from '../../lib/investments/events/questionGroups'
-import { type BridgeRow, type BridgeStatus, checkBalances } from '../../lib/investments/events/reconcileEvents'
+import {
+  type BridgeRow,
+  type BridgeStatus,
+  type ObservedDifference,
+  checkBalances,
+} from '../../lib/investments/events/reconcileEvents'
 import {
   type Answer,
   type Question,
+  describeRepeats,
   groupQuestionOf,
   questionsOf,
-  repeatCount,
 } from '../../lib/investments/events/reviewQuestions'
 import { SOURCE_NAMES, TYPE_LABELS, border, buttonClass, inputClass, money, muted, number } from './investmentUi'
 
@@ -47,6 +52,13 @@ const STATUS_TEXT: Record<BridgeStatus, string> = {
   unknown: 'Cannot check',
   not_covered: 'No cash entries available',
 }
+
+const TIMING_TEXT = { timing: 'Timing, confirmed', possible_timing: 'Possibly timing' }
+const statusText = ({ status, timing }: BridgeRow) =>
+  status === 'difference' && timing ? TIMING_TEXT[timing.status] : STATUS_TEXT[status]
+
+const balanceName = ({ source, kind, label, segType }: Pick<BridgeRow, 'source' | 'kind' | 'label' | 'segType'>) =>
+  `${SOURCE_NAMES[source] ?? source} ${kind === 'cash' ? `${label} cash${segType ? ` (${segType})` : ''}` : label}`
 
 function BalanceSection({ events }: { events: EffectiveEvent[] }) {
   const [openingId, setOpeningId] = useState<string>()
@@ -102,9 +114,91 @@ function BalanceSection({ events }: { events: EffectiveEvent[] }) {
               day can fall on the wrong side and show up here until a later snapshot.
             </p>
           )}
+          <Differences differences={check.differences} events={events} />
         </>
       )}
     </section>
+  )
+}
+
+/** What the events did not explain in any snapshot, so that a later sync does not hide it */
+function Differences({ differences, events }: { differences: ObservedDifference[]; events: EffectiveEvent[] }) {
+  const [showSettled, setShowSettled] = useState(false)
+  const [limit, setLimit] = useState(GROUP_PAGE_SIZE)
+  if (differences.length === 0) return null
+  const open = differences.filter(({ status }) => status !== 'timing')
+  const settled = differences.length - open.length
+  const shown = showSettled ? differences : open
+  const eventOf = new Map(events.map((event) => [event.id, event]))
+
+  return (
+    <div className="mt-5">
+      <div className="flex flex-wrap items-center gap-3 mb-3">
+        <h3 className="text-sm font-semibold text-gray-900 dark:text-white">Differences in all snapshots</h3>
+        {settled > 0 && (
+          <button className={buttonClass} style={border} onClick={() => setShowSettled(!showSettled)}>
+            {showSettled ? 'Hide' : 'Show'} {number(settled)} explained by timing
+          </button>
+        )}
+      </div>
+      {shown.length === 0 && <p className="text-sm">None are open.</p>}
+      <ul className="space-y-3">
+        {shown.slice(0, limit).map((difference) => (
+          <DifferenceItem
+            key={[balanceName(difference), difference.firstSeen.id].join('|')}
+            difference={difference}
+            events={difference.eventIds.flatMap((id) => eventOf.get(id) ?? [])}
+          />
+        ))}
+      </ul>
+      {shown.length > limit && (
+        <button className={`mt-3 ${buttonClass}`} style={border} onClick={() => setLimit(limit + GROUP_PAGE_SIZE)}>
+          Show more
+        </button>
+      )}
+    </div>
+  )
+}
+
+function DifferenceItem({ difference, events }: { difference: ObservedDifference; events: EffectiveEvent[] }) {
+  const { kind, label, amount, status, lastMatched, firstSeen, matchedAgain, isExact } = difference
+  const size = kind === 'cash' ? money(Math.abs(amount), label) : `${number(Math.abs(amount))} units`
+  const explanation = {
+    timing: 'The cash moved on another day than your broker dated these entries. Each counts once.',
+    possible_timing: 'These entries have the same amount, but no snapshot confirms that they are the reason.',
+    unexplained: matchedAgain
+      ? 'No entry explains it.'
+      : 'No entry explains it. One may be missing or have the wrong type or amount.',
+  }[status]
+  return (
+    <li className="text-sm border-b pb-3" style={border}>
+      <div className="flex flex-wrap items-baseline justify-between gap-x-4">
+        <span className="font-medium text-gray-900 dark:text-white">
+          {balanceName(difference)}: {size} {amount > 0 ? 'more' : 'less'} than expected
+        </span>
+        <span className={status === 'unexplained' ? 'text-red-600 dark:text-red-400' : ''}>
+          {status === 'unexplained' ? STATUS_TEXT.difference : TIMING_TEXT[status]}
+        </span>
+      </div>
+      <p className={`text-xs mt-0.5 ${muted}`}>
+        First seen in the snapshot for {firstSeen.valuationDate}
+        {lastMatched ? `, last matched on ${lastMatched.valuationDate}` : ''}
+        {matchedAgain ? `, matched again on ${matchedAgain.valuationDate}` : ''}
+      </p>
+      <p className="mt-1">{explanation}</p>
+      {events.length > 0 && (
+        <ul className="mt-1 space-y-0.5 tabular-nums">
+          {!isExact && <li className={muted}>More than one choice of these fits:</li>}
+          {events.map((event) => (
+            <li key={event.id}>
+              {(event.cashMoves?.at(-1)?.at ?? event.occurredAt).slice(0, 10)} {TYPE_LABELS[event.type]}{' '}
+              {event.identifier ?? event.symbol ?? ''}{' '}
+              {kind === 'cash' ? money(event.netAmount, event.currency) : `${number(event.quantity ?? 0)} units`}
+            </li>
+          ))}
+        </ul>
+      )}
+    </li>
   )
 }
 
@@ -131,18 +225,15 @@ function BridgeTable({ rows }: { rows: BridgeRow[] }) {
               className="border-b tabular-nums"
               style={border}
             >
-              <td className="py-2 pr-3">
-                {SOURCE_NAMES[row.source] ?? row.source}{' '}
-                {row.kind === 'cash' ? `${row.label} cash${row.segType ? ` (${row.segType})` : ''}` : row.label}
-              </td>
+              <td className="py-2 pr-3">{balanceName(row)}</td>
               <td className="py-2 px-3 text-right whitespace-nowrap">{value(row, row.opening)}</td>
               <td className="py-2 px-3 text-right whitespace-nowrap">{value(row, row.change)}</td>
               <td className="py-2 px-3 text-right whitespace-nowrap">{value(row, row.closing)}</td>
               <td className="py-2 px-3 text-right whitespace-nowrap">{value(row, row.difference)}</td>
               <td
-                className={`py-2 pl-3 whitespace-nowrap ${row.status === 'difference' ? 'text-red-600 dark:text-red-400' : ''}`}
+                className={`py-2 pl-3 whitespace-nowrap ${row.status === 'difference' && !row.timing ? 'text-red-600 dark:text-red-400' : ''}`}
               >
-                {STATUS_TEXT[row.status]}
+                {statusText(row)}
               </td>
             </tr>
           ))}
@@ -461,7 +552,7 @@ function EventCard({ event, all }: { event: EffectiveEvent; all: EffectiveEvent[
   // Its cash is what the question is about.
   const isCashOpen = questions.some(({ kind }) => kind === 'possible_same_trade')
   const rawType = rawTypeOf(event)
-  const repeats = repeatCount(event)
+  const repeats = event.records.flatMap((entry) => ('repeats' in entry && entry.repeats ? [entry.repeats] : []))
 
   const save = (correction: Partial<Correction>) =>
     act(async () => {
@@ -516,7 +607,9 @@ function EventCard({ event, all }: { event: EffectiveEvent; all: EffectiveEvent[
           {[...event.records, ...event.candidates].map((entry) => (
             <li key={entry.record.id}>{describeRecord(entry)}</li>
           ))}
-          {repeats > 0 && <li>Sent {repeats + 1} times</li>}
+          {[...new Set(repeats.map(describeRepeats))].map((text) => (
+            <li key={text}>{text}</li>
+          ))}
         </ul>
       </details>
 

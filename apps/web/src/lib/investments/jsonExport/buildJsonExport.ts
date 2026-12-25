@@ -12,7 +12,7 @@ import type { AssetRef, StrategyPlace } from '../../db/strategyRecords'
 import { tryConvertAmount } from '../../fx/convert'
 import { segmentOf } from '../events/normalizeEvents'
 import type { EffectiveEvent } from '../events/portfolioEvents'
-import type { BridgeRow } from '../events/reconcileEvents'
+import type { BridgeRow, ObservedDifference } from '../events/reconcileEvents'
 import { readBasisQuality, textExportFilename } from '../exportPortfolio'
 import {
   type AssignmentNeed,
@@ -40,7 +40,7 @@ import { type SafeSymbol, createSafeSymbol, safeSecurityKey } from './symbols'
 
 export const JSON_EXPORT_FORMAT = 'lokfi.portfolio'
 /** Raise the second number for new fields, and the first when old readers would misread the file. */
-export const JSON_EXPORT_VERSION = '2.0'
+export const JSON_EXPORT_VERSION = '2.1'
 
 const VALUED_IN = ['USD', 'SGD', 'HKD'] as const
 
@@ -110,6 +110,7 @@ function buildRecord(
   const { record } = entry
   const row = rowOf.get(record.id)
   const id = codeOf('rec', record.id)
+  const repeats = 'repeats' in entry && entry.repeats ? { repeats: { ...entry.repeats } } : {}
   if (row) {
     return {
       id,
@@ -125,6 +126,7 @@ function buildRecord(
       fees: known(row.fees),
       netAmount: known(row.net),
       note: row.note || null,
+      ...repeats,
     }
   }
   // Dividends, taxes and cash entries of a trade that the text export shows as a fill
@@ -143,6 +145,7 @@ function buildRecord(
     fees: null,
     netAmount: known(detail?.amount),
     note: detail?.rawType ?? null,
+    ...repeats,
   }
 }
 
@@ -287,7 +290,7 @@ const REVIEW_MESSAGES: Record<EventReviewKind, string> = {
   no_fill: 'This cash entry is for a trade without a matching fill, so the units are not known.',
   unpaired_conversion: 'One side of this currency conversion has no clear partner.',
   unclear_option: 'It is not clear which option contract this is about.',
-  repeated_entry: 'The broker returned identical entries. They count once until the user decides.',
+  repeated_entry: 'The broker returned identical entries. They count once until the user or the balance decides.',
 }
 
 const SOURCE_NAMES: Record<string, string> = { tiger: 'Tiger', cdc: 'Crypto.com' }
@@ -587,8 +590,9 @@ function buildCurrent(data: JsonExportData, exportedAt: Date, codeOf: CodeOf) {
 
   /** What the events explain between two snapshots, and what could not be checked */
   function buildReconciliation() {
-    if (!data.balanceCheck) return { status: 'not_available', opening: null, closing: null, isCurrent: false, rows: [] }
-    const { opening, closing, rows } = data.balanceCheck
+    if (!data.balanceCheck)
+      return { status: 'not_available', opening: null, closing: null, isCurrent: false, rows: [], differences: [] }
+    const { opening, closing, rows, differences } = data.balanceCheck
     const point = ({ id, capturedAt, valuationDate, sources = [] }: typeof opening) => ({
       snapshotId: codeOf('snp', id),
       capturedAt: capturedAt ?? null,
@@ -616,12 +620,44 @@ function buildCurrent(data: JsonExportData, exportedAt: Date, codeOf: CodeOf) {
           residual: row.status === 'unknown' ? null : known(row.difference),
           status: row.status as string,
           eventIds: [...new Set(row.eventIds)].map((id) => codeOf('evt', id)).sort(),
+          timing: row.timing ? { status: row.timing.status as string, ...explainedBy(row.timing) } : null,
         }
       }),
+      differences: differences.map((difference) => ({
+        id: codeOf('dif', differenceKey(difference)),
+        kind: difference.kind,
+        source: difference.source,
+        segment: difference.kind === 'cash' ? (difference.segType ?? 'overall') : null,
+        currency: difference.kind === 'cash' ? difference.label : null,
+        ...instrumentOf(difference),
+        amount: known(difference.amount),
+        status: difference.status as string,
+        lastMatched: difference.lastMatched ? point(difference.lastMatched) : null,
+        firstSeen: point(difference.firstSeen),
+        matchedAgain: difference.matchedAgain ? point(difference.matchedAgain) : null,
+        ...explainedBy(difference),
+      })),
     }
   }
 
-  function instrumentOf({ kind, source, label }: BridgeRow) {
+  /** The entries behind a timing difference, with the dates the broker gives them */
+  function explainedBy({ eventIds, isExact }: { eventIds: string[]; isExact: boolean }) {
+    return {
+      isExact,
+      events: data.events
+        .filter(({ id }) => eventIds.includes(id))
+        .map((event) => ({
+          eventId: codeOf('evt', event.id),
+          bookedOn: [
+            ...new Set((event.cashMoves ?? [{ at: event.occurredAt }]).map(({ at }) => at.slice(0, 10))),
+          ].sort(),
+          amount: known(event.netAmount),
+        }))
+        .sort((a, b) => (a.eventId < b.eventId ? -1 : 1)),
+    }
+  }
+
+  function instrumentOf({ kind, source, label }: Pick<BridgeRow, 'kind' | 'source' | 'label'>) {
     if (kind === 'cash') return { securityKey: null, contract: null }
     // A contract has no colon and comes from the holdings or fills
     if (!label.includes(':')) return { securityKey: null, contract: label }
@@ -777,7 +813,7 @@ function buildCurrent(data: JsonExportData, exportedAt: Date, codeOf: CodeOf) {
       const age = lastSuccessAt ? `Its data is from ${lastSuccessAt.slice(0, 10)}.` : 'It has never succeeded.'
       add('sync_failed', `${source}|${category}`, `The last ${nameOf(source)} sync of ${category} failed. ${age}`)
     }
-    const { rows = [], opening, closing } = data.balanceCheck ?? {}
+    const { rows = [], differences = [], opening, closing } = data.balanceCheck ?? {}
     if (!closing) {
       add('no_balance_check', '', 'Events were not checked against balances. That needs two complete snapshots.')
     } else if (closing.id !== snapshot?.id) {
@@ -795,10 +831,12 @@ function buildCurrent(data: JsonExportData, exportedAt: Date, codeOf: CodeOf) {
       const about = [row.source, row.segType, row.kind, row.label].join('|')
       const difference = known(row.difference) ?? 0
       if (row.status === 'difference') {
+        // The balance already showed that these entries only came on another day.
+        if (row.timing?.status === 'timing') continue
         add(
           'balance_difference',
           about,
-          `${nameOf(row.source)}${segment} reports ${Math.abs(difference)} ${difference > 0 ? 'more' : 'less'} ${what} than the balance of ${opening?.valuationDate} plus all events since. An event may be missing or wrong.`
+          `${nameOf(row.source)}${segment} reports ${Math.abs(difference)} ${difference > 0 ? 'more' : 'less'} ${what} than the balance of ${opening?.valuationDate} plus all events since. ${row.timing ? 'Entries booked on another day may explain it, which is not confirmed.' : 'An event may be missing or wrong.'}`
         )
       } else if (row.status === 'unknown') {
         add(
@@ -813,6 +851,22 @@ function buildCurrent(data: JsonExportData, exportedAt: Date, codeOf: CodeOf) {
           `${nameOf(row.source)}${segment} ${what} changed by ${known((row.closing ?? 0) - (row.opening ?? 0))}, and Lokfi does not receive the entries that would explain it.`
         )
       }
+    }
+    // The rows above only cover the last period, and an older difference still matters for the history.
+    for (const difference of differences) {
+      const { firstSeen, matchedAgain, status, kind, source, label, segType } = difference
+      if (status === 'timing' || matchedAgain || (opening && firstSeen.valuationDate > opening.valuationDate)) continue
+      const { securityKey, contract } = instrumentOf(difference)
+      const what =
+        kind === 'cash'
+          ? `${label} cash`
+          : `units of ${contract ?? securityKey ?? 'a holding whose symbol is not certain'}`
+      const amount = known(difference.amount) ?? 0
+      add(
+        'older_balance_difference',
+        differenceKey(difference),
+        `Since ${firstSeen.valuationDate}, ${nameOf(source)}${segType ? ` ${segType}` : ''} has ${Math.abs(amount)} ${amount > 0 ? 'more' : 'less'} ${what} than the events explain. ${status === 'possible_timing' ? 'Entries booked on another day may explain it, which is not confirmed.' : 'An event may be missing or wrong.'}`
+      )
     }
     for (const { position } of [...optionOf.values()].filter(({ multiplierAssumed }) => multiplierAssumed)) {
       const contract = position.identifier ?? position.symbol
@@ -845,6 +899,9 @@ function buildCurrent(data: JsonExportData, exportedAt: Date, codeOf: CodeOf) {
     return list
   }
 }
+
+const differenceKey = ({ source, segType, kind, label, firstSeen }: ObservedDifference) =>
+  [source, segType, kind, label, firstSeen.id].join('|')
 
 /** Unknown as soon as one part is unknown, or without any part */
 const total = (values: Array<number | null | undefined>) =>

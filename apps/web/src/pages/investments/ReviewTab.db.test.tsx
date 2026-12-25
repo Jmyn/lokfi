@@ -47,11 +47,8 @@ it('lets the user classify an entry and undo it', async () => {
   expect(await db.portfolioEventOverrides.count()).toBe(0)
 })
 
-it('shows what the events do not explain between two snapshots', async () => {
-  for (const [id, day, balance] of [
-    ['a', '2026-06-09', 100],
-    ['b', '2026-06-12', 110],
-  ] as const) {
+async function addSnapshots(...snapshots: Array<[id: string, day: string, balance: number]>) {
+  for (const [id, day, balance] of snapshots) {
     await db.portfolioObservations.add({
       id,
       capturedAt: `${day}T22:00:00.000Z`,
@@ -70,10 +67,15 @@ it('shows what the events do not explain between two snapshots', async () => {
       balance,
     })
   }
+}
+
+it('shows what the events do not explain between two snapshots', async () => {
+  await addSnapshots(['a', '2026-06-09', 100], ['b', '2026-06-12', 110])
   render(<Page />)
-  await waitFor(() => expect(screen.getByText('Unexplained')).toBeTruthy())
-  const cells = [...screen.getByText('Unexplained').parentElement!.children].map((c) => c.textContent)
+  const table = await screen.findByRole('table')
+  const cells = [...within(table).getByText('Unexplained').parentElement!.children].map((c) => c.textContent)
   expect(cells).toEqual(['Tiger USD cash (SEC)', '100.00 USD', '12.50 USD', '110.00 USD', '−2.50 USD', 'Unexplained'])
+  expect(screen.getByText('Tiger USD cash (SEC): 2.50 USD less than expected')).toBeTruthy()
 })
 
 it('settles a whole group of equal questions at once, and undoes it at once', async () => {
@@ -152,4 +154,23 @@ it('explains a trade whose cash does not add up, and joins it on request', async
   await user.click(screen.getByText('No, separate'))
   expect(await screen.findByText('Nothing needs your attention.')).toBeTruthy()
   expect(await total()).toBe(2198)
+})
+
+it('keeps an older difference in view and explains one that was only timing', async () => {
+  // 40 left before the 8th. The entry of the 10th was already in the balance of the 9th.
+  await addSnapshots(
+    ['a', '2026-06-05', 140],
+    ['b', '2026-06-08', 100],
+    ['c', '2026-06-09', 112.5],
+    ['d', '2026-06-11', 112.5]
+  )
+  const user = userEvent.setup()
+  render(<Page />)
+  expect(await screen.findByText('Tiger USD cash (SEC): 40.00 USD less than expected')).toBeTruthy()
+  expect(screen.getByText('Timing, confirmed')).toBeTruthy()
+  expect(screen.queryByText(/12\.50 USD more than expected/)).toBeNull()
+
+  await user.click(screen.getByText('Show 1 explained by timing'))
+  expect(screen.getByText('Tiger USD cash (SEC): 12.50 USD more than expected')).toBeTruthy()
+  expect(screen.getByText(/last matched on 2026-06-08, matched again on 2026-06-11/)).toBeTruthy()
 })
