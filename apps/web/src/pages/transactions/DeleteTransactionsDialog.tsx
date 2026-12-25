@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 import { getBackupRestoreRevision } from '../../lib/db/backup'
 import { type DbTransaction, db } from '../../lib/db/db'
+import { DeleteDialog } from '../DeleteDialog'
 
 interface Props {
   transactions: DbTransaction[]
@@ -10,15 +11,8 @@ interface Props {
 }
 
 export function DeleteTransactionsDialog({ transactions, backupRevision, onCancel, onDeleted }: Props) {
-  const dialog = useRef<HTMLDialogElement>(null)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
-
-  useEffect(() => {
-    const node = dialog.current!
-    node.showModal()
-    return () => node.close()
-  }, [])
 
   async function confirmDelete() {
     setSaving(true)
@@ -61,19 +55,17 @@ export function DeleteTransactionsDialog({ transactions, backupRevision, onCance
 
   const count = transactions.length
   return (
-    <dialog
-      ref={dialog}
-      aria-labelledby="delete-title"
-      onCancel={(event) => {
-        event.preventDefault()
-        if (!saving) onCancel()
-      }}
-      className="m-auto w-full max-w-xl rounded-xl p-5 shadow-xl backdrop:bg-black/50 text-gray-900 dark:text-white"
-      style={{ backgroundColor: 'var(--bg)' }}
+    <DeleteDialog
+      title={
+        <>
+          Delete {count} bank transaction{count === 1 ? '' : 's'}?
+        </>
+      }
+      saving={saving}
+      error={error}
+      onCancel={onCancel}
+      onConfirm={confirmDelete}
     >
-      <h2 id="delete-title" className="font-serif text-xl">
-        Delete {count} bank transaction{count === 1 ? '' : 's'}?
-      </h2>
       <p className="mt-2 text-sm">Check the source and import time before deleting. This cannot be undone.</p>
       <ul className="my-4 max-h-[45vh] overflow-auto divide-y divide-gray-400/30">
         {transactions.map((txn) => (
@@ -88,23 +80,6 @@ export function DeleteTransactionsDialog({ transactions, backupRevision, onCance
           </li>
         ))}
       </ul>
-      {error && (
-        <p role="alert" className="mb-3 text-sm text-red-600 dark:text-red-400">
-          {error}
-        </p>
-      )}
-      <div className="flex justify-end gap-3 text-sm">
-        <button disabled={saving} onClick={onCancel} className="rounded-full px-4 py-2">
-          Cancel
-        </button>
-        <button
-          disabled={saving || !!error}
-          onClick={confirmDelete}
-          className="rounded-full bg-red-600 px-4 py-2 font-medium text-white hover:bg-red-700 disabled:opacity-50"
-        >
-          {saving ? 'Deleting…' : 'Delete permanently'}
-        </button>
-      </div>
-    </dialog>
+    </DeleteDialog>
   )
 }
