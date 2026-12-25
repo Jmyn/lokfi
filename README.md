@@ -41,7 +41,8 @@ Lokfi follows a "Zero Telemetry" policy. We do not track you, we do not use cook
 | ---- | ----- | ------ | ----- |
 | OCBC | — | ✅ | support PDF credit/debit statements and CSV transaction history |
 | Citibank | — | ✅ | Singapore credit card statements in SGD (PDF) |
-| UOB | — | — | |
+| UOB | — | ✅ | Credit card statements (PDF) |
+| American Express (AMEX) | — | ✅ | Singapore credit card statements (PDF) |
 | Crypto.com | ✅ | — | support CSV card transaction history |
 | **DBS / POSB** | Planned | Planned | Phase 2 |
 | Standard Chartered | Planned | Planned | Phase 4 |
