@@ -6,6 +6,7 @@ import {
   GenericCsvParser,
   GenericPdfParser,
   OcbcCreditPdfParser,
+  OcbcDebitPdfParser,
   PREDEFINED_SOURCES,
   ParseError,
   ParserRegistry,
@@ -53,6 +54,7 @@ export function ImportPage() {
     r.register(new CitibankCreditPdfParser())
     r.register(new UobCreditPdfParser())
     r.register(new OcbcCreditPdfParser())
+    r.register(new OcbcDebitPdfParser())
     r.register(new GenericPdfParser())
     r.registerFallback(new GenericCsvParser())
     return r

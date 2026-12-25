@@ -29,6 +29,7 @@ interface FileStatusListProps {
 // Unlisted sources fall back to the raw source key string (see sourceLabel() below).
 const SOURCE_LABELS: Record<string, string> = {
   'ocbc-credit': 'OCBC Credit',
+  'ocbc-debit': 'OCBC Debit',
   citibank: 'Citibank',
   amex: 'Amex',
   'generic-pdf': 'Generic PDF',
@@ -267,6 +268,8 @@ const BUILTIN_PARSER_LABELS = new Set([
   'Generic CSV',
   'Generic PDF',
   'OCBC Credit PDF',
+  'OCBC Debit PDF',
+  'UOB Credit PDF',
   'Citibank Credit PDF',
   'Amex Credit PDF',
 ])

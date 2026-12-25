@@ -23,6 +23,17 @@ vi.mock('../../lib/workers/usePdfWorker', () => ({
 
 it.each([
   [
+    'OCBC Debit PDF',
+    `OCBC Bank
+360 ACCOUNT 1 APR 2026 TO 30 APR 2026
+Account No. 123456789012
+Date Date Description Cheque Withdrawal Deposit Balance
+BALANCE B/F 100.00
+07 APR 07 APR SAMPLE MARKET 25.00 75.00
+BALANCE C/F 75.00
+Total Withdrawals/Deposits 25.00 0.00`,
+  ],
+  [
     'Citibank Credit PDF',
     `Citibank Singapore Ltd
 Statement Date January 08, 2026

@@ -23,6 +23,7 @@ export {
   AmexCreditPdfParser,
   CitibankCreditPdfParser,
   OcbcCreditPdfParser,
+  OcbcDebitPdfParser,
   UobCreditPdfParser,
   GenericPdfParser,
   normalizeOcrText,
