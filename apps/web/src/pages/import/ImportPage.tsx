@@ -237,18 +237,20 @@ export function ImportPage() {
     }
 
     try {
-      // Preserve category fields from existing records that would be overwritten
-      const existingRecords = await db.transactions.bulkGet(records.map((r) => r.id))
-      for (let i = 0; i < records.length; i++) {
-        const existing = existingRecords[i]
-        if (existing) {
-          if (existing.category) records[i].category = existing.category
-          if (existing.manualCategory) records[i].manualCategory = existing.manualCategory
+      const ids = records.map((r) => r.id)
+      // Keep category deletion in another tab from interleaving with the reimport.
+      await db.transaction('rw', db.transactions, db.categories, async () => {
+        const existingRecords = await db.transactions.bulkGet(ids)
+        const categoryIds = new Set(await db.categories.toCollection().primaryKeys())
+        for (const [i, existing] of existingRecords.entries()) {
+          if (existing?.category && categoryIds.has(existing.category)) records[i].category = existing.category
+          if (existing?.manualCategory && categoryIds.has(existing.manualCategory)) {
+            records[i].manualCategory = existing.manualCategory
+          }
         }
-      }
-
-      await db.transactions.bulkPut(records)
-      await applyRulesToImport(records.map((r) => r.id))
+        await db.transactions.bulkPut(records)
+      })
+      await applyRulesToImport(ids)
       const newCount = dupStats?.newCount ?? records.length
       const existingCount = dupStats?.existingCount ?? 0
       toast.success(
