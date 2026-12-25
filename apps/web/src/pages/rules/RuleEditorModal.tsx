@@ -7,8 +7,10 @@ import type { DbRule, RuleCondition } from '../../lib/db/db'
 import { applyRulesToImport } from '../../lib/rules/applyRulesToImport'
 import { compareRulePriority, evaluateRules, matchesCondition } from '../../lib/rules/evaluateRules'
 import { CategoryCombobox } from '../transactions/CategoryCombobox'
+import { StaleRuleError, checkRuleSnapshot } from './ruleSnapshot'
 
 type RuleEditorModalProps = {
+  backupRevision: string | null
   rule?: DbRule
   draft?: Pick<DbRule, 'name' | 'category' | 'conditions' | 'priority'>
   onClose: () => void
@@ -55,7 +57,7 @@ function normalizeConditions(conditions: FormValues['conditions']): RuleConditio
   })
 }
 
-export function RuleEditorModal({ rule, draft, onClose, onSaved }: RuleEditorModalProps) {
+export function RuleEditorModal({ rule, draft, backupRevision, onClose, onSaved }: RuleEditorModalProps) {
   const initial = rule ?? draft
   const [id] = useState(() => rule?.id || crypto.randomUUID())
   const [saveError, setSaveError] = useState('')
@@ -157,16 +159,22 @@ export function RuleEditorModal({ rule, draft, onClose, onSaved }: RuleEditorMod
 
     let matchCount: number
     try {
-      matchCount = await db.transaction('rw', [db.rules, db.transactions, db.categories], async () => {
+      matchCount = await db.transaction('rw', [db.rules, db.transactions, db.categories, db.settings], async () => {
+        await checkRuleSnapshot(backupRevision, rule)
         if (!(await db.categories.get(data.category))) throw new Error('Missing category')
-        await db.rules.put(record)
+        if (rule) await db.rules.put(record)
+        else await db.rules.add(record)
         const allTxns = await db.transactions.toArray()
         await applyRulesToImport(allTxns.map((t) => t.id))
         return allTxns.filter((t) => !t.manualCategory && cleanedConditions.every((cond) => matchesCondition(t, cond)))
           .length
       })
-    } catch {
-      setSaveError('The rule could not be saved. Check that the category still exists and try again.')
+    } catch (error) {
+      setSaveError(
+        error instanceof StaleRuleError
+          ? error.message
+          : 'The rule could not be saved. Check that the category still exists and try again.'
+      )
       return
     }
 

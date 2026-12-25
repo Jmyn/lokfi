@@ -549,8 +549,9 @@ export function AskLokfiPanel({ open, onClose }: { open: boolean; onClose: () =>
         </button>
       </header>
       {body}
-      {rule && (
+      {rule && backupRevision !== undefined && (
         <RuleEditorModal
+          backupRevision={backupRevision}
           draft={rule.draft}
           onClose={() => setRule(null)}
           onSaved={() =>

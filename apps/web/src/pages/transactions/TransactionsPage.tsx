@@ -386,15 +386,14 @@ export function TransactionsPage() {
       )}
 
       {/* Customize modal */}
-      {customizeRule && (
+      {customizeRule && backupRevision !== undefined && (
         <RuleEditorModal
-          rule={{
-            id: '',
+          backupRevision={backupRevision}
+          draft={{
             name: `${(customizeRule.suggestion.conditions[0]?.value as string) ?? ''} — ${customizeRule.categoryName}`,
             priority: 50,
             conditions: customizeRule.suggestion.conditions,
             category: customizeRule.categoryId,
-            createdAt: '',
           }}
           onClose={() => setCustomizeRule(null)}
           onSaved={(count) => showToast(`Rule created — ${count} transaction${count !== 1 ? 's' : ''} categorized`)}

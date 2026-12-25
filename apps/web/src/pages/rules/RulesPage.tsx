@@ -1,31 +1,40 @@
 import { useLiveQuery } from 'dexie-react-hooks'
 import { ArrowRight, Edit3, FlaskConical, Plus, Trash2, Wand2 } from 'lucide-react'
 import { useState } from 'react'
+import { getBackupRestoreRevision } from '../../lib/db/backup'
 import { db } from '../../lib/db/db'
 import type { DbRule, DbTransaction } from '../../lib/db/db'
 import { applyRulesToImport } from '../../lib/rules/applyRulesToImport'
 import { compareRulePriority, findMatchingRule } from '../../lib/rules/evaluateRules'
 import { RuleEditorModal } from './RuleEditorModal'
+import { StaleRuleError, checkRuleSnapshot } from './ruleSnapshot'
 
 export function RulesPage() {
-  const [editorRule, setEditorRule] = useState<DbRule | 'CREATE' | null>(null)
+  const [editor, setEditor] = useState<{ rule?: DbRule; backupRevision: string | null } | null>(null)
   const [toast, setToast] = useState<string | null>(null)
 
-  const rules =
-    useLiveQuery(async () => {
-      const all = await db.rules.toArray()
-      return all.sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-    }) ?? []
+  const snapshot = useLiveQuery(() =>
+    db.transaction('r', db.rules, db.settings, async () => ({
+      rules: (await db.rules.toArray()).sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+      backupRevision: await getBackupRestoreRevision(db),
+    }))
+  )
+  const rules = snapshot?.rules ?? []
   const categories = useLiveQuery(() => db.categories.toArray()) ?? []
   const catMap = new Map(categories.map((c) => [c.id, c]))
 
-  const handleDelete = async (id: string) => {
-    if (confirm('Are you sure you want to delete this rule?')) {
-      await db.transaction('rw', db.rules, db.transactions, async () => {
-        await db.rules.delete(id)
+  const handleDelete = async (rule: DbRule) => {
+    if (!snapshot || !confirm('Are you sure you want to delete this rule?')) return
+    try {
+      await db.transaction('rw', db.rules, db.transactions, db.settings, async () => {
+        await checkRuleSnapshot(snapshot.backupRevision, rule)
+        await db.rules.delete(rule.id)
         await applyRulesToImport(await db.transactions.toCollection().primaryKeys())
       })
       setSimResult(null)
+    } catch (error) {
+      setToast(error instanceof StaleRuleError ? error.message : 'The rule could not be deleted. Please try again.')
+      setTimeout(() => setToast(null), 5000)
     }
   }
 
@@ -66,7 +75,8 @@ export function RulesPage() {
             </p>
           </div>
           <button
-            onClick={() => setEditorRule('CREATE')}
+            disabled={!snapshot}
+            onClick={() => snapshot && setEditor({ backupRevision: snapshot.backupRevision })}
             className="flex items-center gap-2 px-4 py-2 text-white rounded-lg text-sm font-medium transition-opacity hover:opacity-90 shrink-0"
             style={{ backgroundColor: 'var(--accent)' }}
           >
@@ -183,7 +193,8 @@ export function RulesPage() {
                 Rules scan your transaction descriptions automatically upon import and assign categories.
               </p>
               <button
-                onClick={() => setEditorRule('CREATE')}
+                disabled={!snapshot}
+                onClick={() => snapshot && setEditor({ backupRevision: snapshot.backupRevision })}
                 className="px-4 py-2 text-white rounded-lg text-sm font-medium transition-opacity hover:opacity-90"
                 style={{ backgroundColor: 'var(--accent)' }}
               >
@@ -243,7 +254,7 @@ export function RulesPage() {
 
                     <div className="flex items-center gap-1 shrink-0">
                       <button
-                        onClick={() => setEditorRule(rule)}
+                        onClick={() => snapshot && setEditor({ rule, backupRevision: snapshot.backupRevision })}
                         className="p-2 rounded-lg transition-colors text-gray-400 hover:text-gray-700 dark:hover:text-gray-200"
                         style={{ '--hover-bg': 'var(--border)' } as React.CSSProperties}
                         title="Edit rule"
@@ -251,7 +262,7 @@ export function RulesPage() {
                         <Edit3 className="w-4 h-4" />
                       </button>
                       <button
-                        onClick={() => handleDelete(rule.id)}
+                        onClick={() => handleDelete(rule)}
                         className="p-2 rounded-lg transition-colors text-gray-400 hover:text-red-600 dark:hover:text-red-400"
                         title="Delete rule"
                       >
@@ -266,10 +277,10 @@ export function RulesPage() {
         </div>
       </div>
 
-      {editorRule && (
+      {editor && (
         <RuleEditorModal
-          rule={editorRule === 'CREATE' ? undefined : editorRule}
-          onClose={() => setEditorRule(null)}
+          {...editor}
+          onClose={() => setEditor(null)}
           onSaved={(count) => {
             setSimResult(null)
             setToast(`Rule saved — ${count} transaction${count !== 1 ? 's' : ''} categorized`)
