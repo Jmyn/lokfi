@@ -3,6 +3,7 @@ import { ArrowRight, Edit3, FlaskConical, Plus, Trash2, Wand2 } from 'lucide-rea
 import { useState } from 'react'
 import { db } from '../../lib/db/db'
 import type { DbRule, DbTransaction } from '../../lib/db/db'
+import { applyRulesToImport } from '../../lib/rules/applyRulesToImport'
 import { compareRulePriority, findMatchingRule } from '../../lib/rules/evaluateRules'
 import { RuleEditorModal } from './RuleEditorModal'
 
@@ -20,7 +21,11 @@ export function RulesPage() {
 
   const handleDelete = async (id: string) => {
     if (confirm('Are you sure you want to delete this rule?')) {
-      await db.rules.delete(id)
+      await db.transaction('rw', db.rules, db.transactions, async () => {
+        await db.rules.delete(id)
+        await applyRulesToImport(await db.transactions.toCollection().primaryKeys())
+      })
+      setSimResult(null)
     }
   }
 
