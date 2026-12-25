@@ -9,7 +9,8 @@
 
 ## Next
 
-- [ ] UOB Credit parser (1C-4)
+- [x] UOB Credit PDF parser (1C-4)
+- [x] American Express (AMEX) Credit PDF parser
 - [ ] Category drilldown (3B-2)
 - [ ] Export transactions to CSV (3B-3)
 

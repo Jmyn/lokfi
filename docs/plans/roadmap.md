@@ -35,15 +35,13 @@ Support major Singapore banks so users aren't locked into one account type.
 **Done:**
 
 - Citibank Singapore Credit PDF parser for SGD statements
+- UOB Credit PDF parser
+- American Express (AMEX) Singapore Credit PDF parser
 
 **In progress:**
 
 - OCBC Debit parser
 - DBS / POSB parser (largest SG bank — highest priority)
-
-**Next:**
-
-- UOB Credit parser
 
 **Triage:**
 
