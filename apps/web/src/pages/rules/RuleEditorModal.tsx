@@ -5,10 +5,12 @@ import { useFieldArray, useForm } from 'react-hook-form'
 import { db } from '../../lib/db/db'
 import type { DbRule, RuleCondition } from '../../lib/db/db'
 import { applyRulesToImport } from '../../lib/rules/applyRulesToImport'
-import { evaluateRules, matchesCondition } from '../../lib/rules/evaluateRules'
+import { compareRulePriority, evaluateRules, matchesCondition } from '../../lib/rules/evaluateRules'
 import { CategoryCombobox } from '../transactions/CategoryCombobox'
+import { StaleRuleError, checkRuleSnapshot } from './ruleSnapshot'
 
 type RuleEditorModalProps = {
+  backupRevision: string | null
   rule?: DbRule
   draft?: Pick<DbRule, 'name' | 'category' | 'conditions' | 'priority'>
   onClose: () => void
@@ -19,7 +21,7 @@ type FormValues = {
   name: string
   priority: number
   category: string
-  conditions: RuleCondition[]
+  conditions: (Omit<RuleCondition, 'value'> & { value: string; upper?: string })[]
 }
 
 const FIELD_OPTIONS = [
@@ -38,21 +40,24 @@ const STRING_OPERATIONS = [
 
 const NUMERIC_OPERATIONS = [
   { value: 'gt', label: 'Greater than' },
+  { value: 'gte', label: 'Greater than or equal to' },
   { value: 'lt', label: 'Less than' },
+  { value: 'lte', label: 'Less than or equal to' },
+  { value: 'equals', label: 'Equals' },
   { value: 'between', label: 'Between' },
 ]
 
-function normalizeConditions(conditions: RuleCondition[]): RuleCondition[] {
-  return conditions.map((condition) => {
-    if (condition.field !== 'transactionValue') return condition
-    if (condition.operation !== 'between') return { ...condition, value: Number(condition.value) }
-    if (typeof condition.value !== 'string') return condition
-    const parts = condition.value.split(',').map((part) => Number(part.trim()))
-    return { ...condition, value: [parts[0] || 0, parts[1] || 0] }
+function normalizeConditions(conditions: FormValues['conditions']): RuleCondition[] {
+  return conditions.map(({ field, operation, value, upper }) => {
+    if (field !== 'transactionValue') return { field, operation, value }
+    const amount = Number(value)
+    if (operation !== 'between') return { field, operation, value: amount }
+    const end = Number(upper)
+    return { field, operation, value: [Math.min(amount, end), Math.max(amount, end)] }
   })
 }
 
-export function RuleEditorModal({ rule, draft, onClose, onSaved }: RuleEditorModalProps) {
+export function RuleEditorModal({ rule, draft, backupRevision, onClose, onSaved }: RuleEditorModalProps) {
   const initial = rule ?? draft
   const [id] = useState(() => rule?.id || crypto.randomUUID())
   const [saveError, setSaveError] = useState('')
@@ -71,7 +76,12 @@ export function RuleEditorModal({ rule, draft, onClose, onSaved }: RuleEditorMod
       priority: initial?.priority ?? 100,
       category: initial?.category ?? '',
       conditions: initial?.conditions?.length
-        ? initial.conditions
+        ? initial.conditions.map(({ field, operation, value }) => ({
+            field,
+            operation,
+            value: String(Array.isArray(value) ? value[0] : value),
+            upper: Array.isArray(value) ? String(value[1]) : '',
+          }))
         : [{ field: 'description', operation: 'contains', value: '' }],
     },
   })
@@ -95,7 +105,7 @@ export function RuleEditorModal({ rule, draft, onClose, onSaved }: RuleEditorMod
   const preview = useMemo(() => {
     if (!allTransactions || watchConditions.length === 0) return null
     // Only match if every condition has a non-empty value
-    if (watchConditions.some((condition) => condition.value === '' || condition.value === undefined)) return null
+    if (watchConditions.some((c) => !c.value || (c.operation === 'between' && !c.upper))) return null
     const validConditions = normalizeConditions(watchConditions)
 
     const matches: string[] = []
@@ -107,7 +117,7 @@ export function RuleEditorModal({ rule, draft, onClose, onSaved }: RuleEditorMod
         ? [
             ...existingRules,
             { id, category: watchedCategory, conditions: validConditions, priority, name: '', createdAt: '' },
-          ].sort((a, b) => a.priority - b.priority || (a.id < b.id ? -1 : 1))
+          ].sort(compareRulePriority)
         : null
     for (const t of allTransactions) {
       if (validConditions.every((cond) => matchesCondition(t, cond))) {
@@ -149,16 +159,22 @@ export function RuleEditorModal({ rule, draft, onClose, onSaved }: RuleEditorMod
 
     let matchCount: number
     try {
-      matchCount = await db.transaction('rw', [db.rules, db.transactions, db.categories], async () => {
+      matchCount = await db.transaction('rw', [db.rules, db.transactions, db.categories, db.settings], async () => {
+        await checkRuleSnapshot(backupRevision, rule)
         if (!(await db.categories.get(data.category))) throw new Error('Missing category')
-        await db.rules.put(record)
+        if (rule) await db.rules.put(record)
+        else await db.rules.add(record)
         const allTxns = await db.transactions.toArray()
         await applyRulesToImport(allTxns.map((t) => t.id))
         return allTxns.filter((t) => !t.manualCategory && cleanedConditions.every((cond) => matchesCondition(t, cond)))
           .length
       })
-    } catch {
-      setSaveError('The rule could not be saved. Check that the category still exists and try again.')
+    } catch (error) {
+      setSaveError(
+        error instanceof StaleRuleError
+          ? error.message
+          : 'The rule could not be saved. Check that the category still exists and try again.'
+      )
       return
     }
 
@@ -247,7 +263,7 @@ export function RuleEditorModal({ rule, draft, onClose, onSaved }: RuleEditorMod
                 return (
                   <div
                     key={field.id}
-                    className="flex gap-2 items-start bg-gray-50 dark:bg-gray-800/50 p-3 rounded-lg border dark:border-gray-800"
+                    className="flex flex-wrap gap-2 items-start bg-gray-50 dark:bg-gray-800/50 p-3 rounded-lg border dark:border-gray-800"
                   >
                     <select
                       {...register(`conditions.${index}.field`)}
@@ -256,6 +272,7 @@ export function RuleEditorModal({ rule, draft, onClose, onSaved }: RuleEditorMod
                         setValue(`conditions.${index}.field`, newField)
                         setValue(`conditions.${index}.operation`, newField === 'transactionValue' ? 'gt' : 'contains')
                         setValue(`conditions.${index}.value`, '')
+                        setValue(`conditions.${index}.upper`, '')
                       }}
                       className="rounded-md border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 px-3 py-2 text-sm text-gray-900 dark:text-gray-100"
                     >
@@ -268,6 +285,7 @@ export function RuleEditorModal({ rule, draft, onClose, onSaved }: RuleEditorMod
 
                     <select
                       {...register(`conditions.${index}.operation`)}
+                      value={watchConditions[index]?.operation}
                       className="rounded-md border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 px-3 py-2 text-sm text-gray-900 dark:text-gray-100"
                     >
                       {ops.map((o) => (
@@ -277,14 +295,30 @@ export function RuleEditorModal({ rule, draft, onClose, onSaved }: RuleEditorMod
                       ))}
                     </select>
 
-                    <div className="flex-1">
-                      <input
-                        type={isNumeric && !isBetween ? 'number' : 'text'}
-                        step={isNumeric && !isBetween ? '0.01' : undefined}
-                        {...register(`conditions.${index}.value`, { required: true })}
-                        placeholder={isBetween ? '-10, -1' : 'Value...'}
-                        className="w-full rounded-md border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 px-3 py-2 text-sm text-gray-900 dark:text-gray-100 placeholder-gray-400"
-                      />
+                    <div className="flex-1 min-w-44">
+                      <div className="flex gap-2">
+                        {(['value', 'upper'] as const).map((key) => {
+                          if (key === 'upper' && !isBetween) return null
+                          const label = isBetween ? (key === 'value' ? 'From' : 'To') : isNumeric ? 'Amount' : 'Value'
+                          return (
+                            <input
+                              key={key}
+                              type={isNumeric ? 'number' : 'text'}
+                              step={isNumeric ? '0.01' : undefined}
+                              {...register(`conditions.${index}.${key}`, { required: true })}
+                              required
+                              aria-label={label}
+                              placeholder={label}
+                              className="min-w-0 w-full rounded-md border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 px-3 py-2 text-sm text-gray-900 dark:text-gray-100 placeholder-gray-400"
+                            />
+                          )
+                        })}
+                      </div>
+                      {isNumeric && (
+                        <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                          {isBetween ? 'Both endpoints are included.' : 'Use signed amounts. −500 is less than −100.'}
+                        </p>
+                      )}
                     </div>
 
                     <button

@@ -13,13 +13,8 @@ export async function applyRulesToImport(transactionIds: string[]): Promise<void
     for (const transaction of transactions) {
       if (!transaction || transaction.manualCategory) continue
 
-      const category = evaluateRules(transaction, rules)
-      if (category) {
-        if (category !== transaction.category) updates.push({ key: transaction.id, changes: { category } })
-      } else if (transaction.transactionValue > 0 && transaction.category === 'cat_income') {
-        // Older versions labeled every unmatched credit as Income.
-        updates.push({ key: transaction.id, changes: { category: undefined } })
-      }
+      const category = evaluateRules(transaction, rules) ?? undefined
+      if (category !== transaction.category) updates.push({ key: transaction.id, changes: { category } })
     }
 
     if (updates.length) await db.transactions.bulkUpdate(updates)

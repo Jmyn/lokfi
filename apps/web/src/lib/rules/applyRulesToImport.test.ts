@@ -36,7 +36,7 @@ describe('applyRulesToImport', () => {
     toArray.mockResolvedValue([])
   })
 
-  it('clears legacy Income on unmatched credits and leaves new unmatched credits uncategorized', async () => {
+  it('clears unmatched rule categories and leaves uncategorized transactions untouched', async () => {
     bulkGet.mockResolvedValue([
       credit('new'),
       credit('legacy', { category: 'cat_income' }),
@@ -46,7 +46,10 @@ describe('applyRulesToImport', () => {
     await applyRulesToImport(['new', 'legacy', 'transfer'])
 
     expect(bulkUpdate).toHaveBeenCalledTimes(1)
-    expect(bulkUpdate.mock.lastCall?.[0]).toStrictEqual([{ key: 'legacy', changes: { category: undefined } }])
+    expect(bulkUpdate.mock.lastCall?.[0]).toStrictEqual([
+      { key: 'legacy', changes: { category: undefined } },
+      { key: 'transfer', changes: { category: undefined } },
+    ])
   })
 
   it('keeps manual and rule-assigned Income and still applies matching rules to new credits', async () => {
