@@ -102,11 +102,15 @@ export interface ExportRequest {
   again?: boolean
   /** Write a complete history file, whether or not one is due */
   withHistory?: boolean
+  /** The sync before this reported an error: save nothing and say so */
+  syncFailed?: boolean
 }
 
 /** For the sync runner. A problem here is shown to the user and must not make the sync look failed. */
-export function exportAfterSync(db: LokfiDatabase): void {
-  exportToFolder(db).catch((error) => console.error('[folder-export] Could not save the export', error))
+export function exportAfterSync(db: LokfiDatabase, succeeded: boolean): void {
+  exportToFolder(db, { syncFailed: !succeeded }).catch((error) =>
+    console.error('[folder-export] Could not save the export', error)
+  )
 }
 
 /** Save the files if automatic export is on. What came of it is in the stored state. */
@@ -120,7 +124,7 @@ export async function exportToFolder(db: LokfiDatabase, request: ExportRequest =
 /** Thrown when the user turned saving off, paused it or chose another folder meanwhile */
 class Stopped extends Error {}
 
-async function exportNow(db: LokfiDatabase, { again = false, withHistory = false }: ExportRequest): Promise<void> {
+async function exportNow(db: LokfiDatabase, { again, withHistory, syncFailed }: ExportRequest): Promise<void> {
   const settings = await getFolderExport(db)
   if (!settings || !isActive(settings)) return
   const { id, directory } = settings
@@ -128,6 +132,7 @@ async function exportNow(db: LokfiDatabase, { again = false, withHistory = false
   const stopWith = (kind: FolderExportProblem) => update({ problem: { kind, at: new Date().toISOString() } })
 
   try {
+    if (syncFailed) return await stopWith('sync_incomplete')
     if (!(await mayWrite(directory))) return await stopWith('permission')
 
     const { key, data, runs } = await db.transaction('rw', db.tables, async () => ({
@@ -195,10 +200,11 @@ async function exportNow(db: LokfiDatabase, { again = false, withHistory = false
 /** Whether the snapshot was recorded by the last sync of every broker, and all of these were complete. */
 function isFromCompleteSync(snapshot: DbPortfolioObservation, runs: DbBrokerageSyncRun[]): boolean {
   const { sources = [], issues = [] } = snapshot
-  const isLatest = (source: string, runId: string) =>
-    runs
-      .filter((run) => run.source === source)
-      .reduce((a, b) => (a.finishedAt > b.finishedAt ? a : b), { id: '', finishedAt: '' }).id === runId
+  const isLatest = (source: string, runId: string) => {
+    const own = runs.find(({ id }) => id === runId)
+    // A run that finished in the same millisecond counts as later, to be safe
+    return own && !runs.some((run) => run.source === source && run.id !== runId && run.finishedAt >= own.finishedAt)
+  }
   return (
     sources.length > 0 &&
     !issues.some(({ kind }) => kind === 'not_synced') &&

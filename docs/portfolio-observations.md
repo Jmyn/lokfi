@@ -27,7 +27,7 @@ The time that counts is when a broker's holdings were requested (`sources[].pric
 
 An observation is `complete` only when all of this holds. Otherwise it is `partial` and lists the reasons in `issues`.
 
-- The last sync of every connected broker succeeded in all parts.
+- The last sync of every connected broker succeeded in all parts. An attempt that could not start, for example because the credentials must be saved again, counts as failed.
 - All prices belong to the same trading date.
 - Every holding has a price, every balance is known, and exchange rates exist and are at most 7 days older than the trading date.
 - Every broker reported its own total (for Tiger, that includes the securities segment), and Lokfi's total matches it within the tolerance in [portfolio-valuation.md](portfolio-valuation.md).

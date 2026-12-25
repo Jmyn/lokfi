@@ -357,6 +357,19 @@ describe('refreshing the history file', () => {
     await expectComplete()
   })
 
+  it('lets a reader notice that saving stopped after the history file', async () => {
+    await db.brokerageFundDetails.update('private-entry-T5', { amount: -24000.5 })
+    const [json, text] = names('2026-12-24')
+    folder.beforeCommit = (name) => (name.includes('history') ? undefined : interrupted())
+    await sync(DAY_2)
+    // The events are already corrected, but the holdings are those of the day before
+    const behind = await readFolder(access())
+    expect(behind).toMatchObject({ gaps: [], current: { name: json }, matchingText: text, currentIsBehind: true })
+    folder.beforeCommit = () => {}
+    await exportToFolder(db)
+    expect((await expectComplete()).currentIsBehind).toBe(false)
+  })
+
   it('leaves no gap after months without an export', async () => {
     await updateFolderExport(db, (await state()).id, { historyEveryDays: 365 })
     const [example] = await db.brokerageFundDetails.where('id').equals('private-entry-M1').toArray()

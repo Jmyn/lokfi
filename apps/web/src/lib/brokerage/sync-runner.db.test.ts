@@ -6,12 +6,17 @@ import type {
   BrokerageProvider,
   BrokerageTransaction,
 } from '@lokfi/brokerage-core'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FakeDirectory, letDatabaseStoreFolders } from '../../test/fakeDirectory'
 import { dumpTables, loadSyntheticProfile } from '../../test/syntheticProfile'
 import { buildBackupPayload, importBackupPayload } from '../db/backup'
 import { db } from '../db/db'
-import { turnOffFolderExport, turnOnFolderExport } from '../investments/folderExport/folderExport'
+import {
+  exportToFolder,
+  getFolderExport,
+  turnOffFolderExport,
+  turnOnFolderExport,
+} from '../investments/folderExport/folderExport'
 import { CdcProvider } from './cdc/cdc-provider'
 import { recomputeCdcBasis } from './cdc/recompute-basis'
 import { CredentialManager } from './credential-manager'
@@ -609,5 +614,86 @@ describe('automatic export', () => {
       await turnOffFolderExport(db)
       restoreClone()
     }
+  })
+
+  describe('with two brokers', () => {
+    const cdcBroker = () =>
+      fakeBroker({
+        source: 'cdc',
+        displayName: 'Crypto.com Exchange',
+        fetchPositions: answer([position('ETH', 'cdc')]),
+        fetchTransactions: answer([]),
+        fetchFundDetails: answer([]),
+        fetchAccount: answer([{ ...account(5), id: 'cdc_USD', source: 'cdc' }]),
+      })
+    const both = (source: string) => (source === 'tiger' ? fakeBroker() : cdcBroker())
+    const storeTiger = () =>
+      new CredentialManager(new DexieCredentialStore(db)).store('tiger', { example: 'synthetic' })
+    const problem = async () => (await getFolderExport(db))?.problem?.kind
+    let folder: FakeDirectory
+    let restoreClone: () => void
+
+    beforeEach(async () => {
+      await Promise.all(db.tables.map((table) => table.clear()))
+      restoreClone = letDatabaseStoreFolders()
+      await storeTiger()
+      await new CredentialManager(new DexieCredentialStore(db)).store('cdc', { example: 'synthetic' })
+      folder = new FakeDirectory()
+      await turnOnFolderExport(db, folder.asHandle(), 7)
+      await syncAllSources(db, undefined, both)
+      await vi.waitFor(() => expect(folder.written).toHaveLength(3))
+      folder.written = []
+    })
+    afterEach(async () => {
+      await turnOffFolderExport(db)
+      restoreClone()
+    })
+
+    it.each([
+      [
+        'its credentials are in the old format',
+        () => db.brokerageCredentials.update('tiger', { version: undefined }),
+        both,
+      ],
+      ['its credentials are incomplete', async () => {}, (source: string) => (source === 'tiger' ? null : cdcBroker())],
+      [
+        'it fails before anything is fetched',
+        async () => {},
+        (source: string) =>
+          source === 'tiger'
+            ? Object.defineProperty(fakeBroker(), 'maxLookbackDays', {
+                get: () => {
+                  throw new Error('broken')
+                },
+              })
+            : cdcBroker(),
+      ],
+      [
+        'the network fails',
+        async () => {},
+        (source: string) => (source === 'tiger' ? fakeBroker(allOffline) : cdcBroker()),
+      ],
+    ] as Array<[string, () => Promise<unknown>, Parameters<typeof syncAllSources>[2]]>)(
+      'saves nothing when one broker is left out because %s, until it works again',
+      async (_case, prepare, create) => {
+        await prepare()
+        const result = await syncAllSources(db, undefined, create)
+        expect(result.synced).toEqual(['Crypto.com Exchange'])
+        expect(result.errors).toHaveLength(1)
+        await vi.waitFor(async () => expect(await problem()).toBe('sync_incomplete'))
+        // Neither by hand nor when the folder is set up again
+        await exportToFolder(db, { again: true, withHistory: true })
+        expect(await problem()).toBe('sync_incomplete')
+        await turnOnFolderExport(db, folder.asHandle(), 7)
+        await exportToFolder(db)
+        expect(await problem()).toBe('sync_incomplete')
+        expect(folder.written).toEqual([])
+
+        await storeTiger()
+        expect((await syncAllSources(db, undefined, both)).errors).toEqual([])
+        await vi.waitFor(() => expect(folder.written).toHaveLength(3))
+        await vi.waitFor(async () => expect(await problem()).toBeUndefined())
+      }
+    )
   })
 })

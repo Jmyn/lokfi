@@ -161,6 +161,12 @@ export interface FolderAccess {
 export interface FolderResult extends ReadResult {
   /** The newest file with holdings, totals and strategies */
   current: { name: string; file: ExportFile } | null
+  /**
+   * The months come from a later export than `current`, for example because
+   * saving stopped after the history file. Do not explain the holdings and
+   * totals of `current` with these events. The next export repairs it.
+   */
+  currentIsBehind: boolean
   /** The text file of the same moment as `current`. It shows the same data, so do not add it. */
   matchingText: string | null
   /** Text files of other moments: separate observations that can be compared, but never added */
@@ -219,6 +225,8 @@ export async function readFolder({ list, open }: FolderAccess): Promise<FolderRe
   // The snapshot of a profile with other codes does not belong to these months
   if (current && current.file.export.idSpace !== result.store.idSpace) current = null
 
+  const currentIsBehind = current !== null && current.file.export.exportedAt < result.store.exportedAt
+
   const texts = names.filter((name) => EXPORT_NAME.test(name) && name.endsWith('.txt'))
   const matching: string[] = []
   for (const name of current ? texts : []) {
@@ -229,5 +237,6 @@ export async function readFolder({ list, open }: FolderAccess): Promise<FolderRe
     }
   }
   const matchingText = matching[0] ?? null
-  return { ...result, current, matchingText, otherTexts: texts.filter((name) => !matching.includes(name)), skipped }
+  const otherTexts = texts.filter((name) => !matching.includes(name))
+  return { ...result, current, currentIsBehind, matchingText, otherTexts, skipped }
 }
