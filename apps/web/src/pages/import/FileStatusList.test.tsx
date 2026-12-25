@@ -601,6 +601,29 @@ describe('FileStatusList', () => {
     expect(defaultProps.onChangeParser).toHaveBeenCalledWith(item, expect.objectContaining({ label: 'Generic CSV' }))
   })
 
+  it('lists OCBC debit and UOB credit PDFs as built-ins without creating a custom group', async () => {
+    const user = userEvent.setup()
+    const item = makeResult({
+      file: mockFile('statement.pdf'),
+      status: 'success',
+      transactionCount: 1,
+      parserLabel: 'OCBC Debit PDF',
+      statement: mockStatement({ source: 'ocbc-debit' }),
+    })
+    render(
+      <FileStatusList
+        {...defaultProps}
+        items={[item]}
+        availableParsers={[mockParserEntry('OCBC Debit PDF'), mockParserEntry('UOB Credit PDF')]}
+      />
+    )
+
+    await user.click(screen.getByRole('button', { name: 'OCBC Debit PDF' }))
+    expect(screen.getByText('Built-in')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'UOB Credit PDF' })).toBeInTheDocument()
+    expect(screen.queryByText('Custom Profiles')).not.toBeInTheDocument()
+  })
+
   it('closes dropdown when clicking outside', async () => {
     const user = userEvent.setup()
     render(
