@@ -141,6 +141,14 @@ describe('OcbcCreditPdfParser', () => {
       expect(() => parser.parse(text)).toThrow(/do not match the total amount due/)
     })
 
+    it.each(['SUBTOTAL', 'TOTAL'])('requires a readable card number after %s', (marker) => {
+      const text = OCBC_DEC25_FIXTURE.replace('SUBTOTAL 780.00', `${marker} 780.00`).replace(
+        'REDACTED SUPP **** **** **** 2984',
+        'UNREADABLE'
+      )
+      expect(() => parser.parse(text)).toThrow(/Could not read the OCBC card number/)
+    })
+
     it('parses all 16 transactions across all card sections', () => {
       const stmt = parser.parse(OCBC_DEC25_FIXTURE)
       expect(stmt.transactions).toHaveLength(16)
@@ -178,11 +186,15 @@ describe('OcbcCreditPdfParser', () => {
       expect(descriptions).toContain('INTERNET SERVICE SINGAPORE SGP')
     })
 
-    it('OCBC 365 transactions across page break are included', () => {
+    it('keeps the OCBC 365 card number across a continuation page', () => {
       const stmt = parser.parse(OCBC_DEC25_FIXTURE)
-      const descriptions = stmt.transactions.map((t) => t.description)
-      expect(descriptions).toContain('LATE CHARGE REVERSAL')
-      expect(descriptions).toContain('IPP ELECTRONICS 36M 026/036')
+      const cardRows = stmt.transactions.filter((t) => t.accountNo === '************0228')
+      expect(cardRows.map((t) => t.description)).toEqual([
+        'PAYMENT BY INTERNET',
+        'LATE CHARGE REVERSAL',
+        'IPP ELECTRONICS 36M 026/036',
+        'INTEREST REVERSAL',
+      ])
     })
 
     it('Instalment Payment Plan Summary rows are NOT parsed as transactions', () => {

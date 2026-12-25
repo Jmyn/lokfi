@@ -61,6 +61,11 @@ export class OcbcCreditPdfParser implements StatementParser {
         dueCents = readAmount(line).cents
         break
       }
+      // A card section can span pages, but ends at its subtotal or total.
+      if (/^(?:SUB)?TOTAL\b/i.test(line)) {
+        currentCard = ''
+        continue
+      }
       // Consolidated statements include one opening balance per primary card.
       if (/^LAST MONTH['’]S BALANCE\b/i.test(line)) {
         openingCents = (openingCents ?? 0) + readAmount(line).cents
