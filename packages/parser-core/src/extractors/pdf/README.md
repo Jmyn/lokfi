@@ -56,7 +56,7 @@ TRANSACTION DATE  DESCRIPTION  AMOUNT (SGD)   ← column headers
 [Cardholder Name]  NNNN-NNNN-NNNN-NNNN        ← card number line (account switch marker)
 LAST MONTH'S BALANCE  NNNN.NN   ← NOT a transaction
 DD/MM  Description  [Orig $X.XX ref/total]  amount.xx   ← transaction
-DD/MM  Description  (amount.xx )            ← credit/payment — parens = negative
+DD/MM  Description  (amount.xx )            ← credit/payment, positive in Lokfi
 ...
 SUBTOTAL  NNN.NN                  ← section end (continue, not break)
 [Supplementary Cardholder]  NNNN-NNNN-NNNN-NNNN  ← account switch
@@ -122,14 +122,9 @@ Conflating these two is what caused only the first card section to be parsed.
 
 Check `isDocumentEnd` **before** `isSectionEnd` in the loop so more-specific patterns win.
 
-### 4. Parenthesized amounts are credits — detect the parens separately
+### 4. Convert OCBC balances to cash flow
 
-OCBC uses `(907.84 )` — note the space before the closing paren. `parseAmount("(907.84")` returns positive because the paren is unclosed. Detect sign intent via a separate regex:
-
-```typescript
-const hasCreditParens = /\(\s*[\d,]+\.\d{2}\s*\)/.test(line)
-const transactionValue = hasCreditParens ? -Math.abs(rawValue) : rawValue
-```
+Capture the full billed amount, including the closing parenthesis in `(907.84 )`. OCBC shows changes in debt, so invert the parsed sign for Lokfi. A payment of `(907.84 )` becomes `+907.84` and a purchase of `45.60` becomes `-45.60`. Check in cents that opening balances minus the sum of Lokfi transaction values equal the total amount due.
 
 ### 5. Instalment plan lines can look like transactions — stop before them
 
