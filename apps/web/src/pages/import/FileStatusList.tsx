@@ -29,6 +29,7 @@ interface FileStatusListProps {
 // Unlisted sources fall back to the raw source key string (see sourceLabel() below).
 const SOURCE_LABELS: Record<string, string> = {
   'ocbc-credit': 'OCBC Credit',
+  'ocbc-debit': 'OCBC Debit',
   citibank: 'Citibank',
   amex: 'Amex',
   'generic-pdf': 'Generic PDF',
