@@ -19,7 +19,7 @@ import { parseOcc, tradeDate } from '../exportPortfolioActivity'
 import { recordFinder, refId } from './eventRecords'
 
 /** Increase when the rules change, so stored events are rebuilt */
-export const EVENT_RULES_VERSION = 6
+export const EVENT_RULES_VERSION = 7
 
 export interface EventInput {
   transactions: BrokerageTransaction[]
@@ -406,10 +406,39 @@ interface RepeatVerdict {
 /** What trading itself produces. Trades say nothing about how often a deposit or a dividend was paid. */
 const FOLLOWS_TRADES = new Set<PortfolioEventType>(['BUY', 'SELL', 'FEE', 'REBATE', 'CURRENCY_EXCHANGE'])
 
+/** With more combinations than this, some would fit a balance by chance */
+const MAX_REPEAT_COMBINATIONS = 4096
+
+/**
+ * How often each repeat counts in every way to reach the target sum: true for
+ * all of its repeats, false for none, and undefined if the ways differ.
+ */
+function certainRepeats(repeats: Array<{ amount: number; count: number }>, target: number): Array<boolean | undefined> {
+  const none = repeats.map(() => undefined)
+  if (repeats.reduce((total, { count }) => total * (count + 1), 1) > MAX_REPEAT_COMBINATIONS) return none
+  const fitting: number[][] = []
+  const visit = (chosen: number[], sum: number) => {
+    const next = repeats[chosen.length]
+    if (next) for (let n = 0; n <= next.count; n++) visit([...chosen, n], sum + n * next.amount)
+    else if (Math.abs(sum - target) <= LEDGER_SUM_TOLERANCE) fitting.push(chosen)
+  }
+  visit([], 0)
+  // The broker repeats entries for one reason, so a balance that only fits a mix shows that something else is off.
+  const isAll = fitting.some((counts) => counts.every((n, i) => n === repeats[i].count))
+  const isNone = fitting.some((counts) => counts.every((n) => n === 0))
+  if (!isAll && !isNone) return none
+  return repeats.map(({ count }, i) => {
+    if (fitting.every((counts) => counts[i] === count)) return true
+    return fitting.every((counts) => counts[i] === 0) ? false : undefined
+  })
+}
+
 /**
  * If the whole ledger adds up to the broker's balance with all open repeats, they
- * are real, and if it does without them, they are copies. `openCount` is the
- * number of repeats of an entry that nothing has settled yet.
+ * are real, and if it does without them, they are copies. A sum says nothing about
+ * an entry if other combinations reach it as well, so only entries that count the
+ * same in all of them are settled. `openCount` is the number of repeats of an
+ * entry that nothing has settled yet.
  */
 function judgeByBalance(
   details: BrokerageFundDetail[],
@@ -420,18 +449,24 @@ function judgeByBalance(
   const found = new Map<string, Set<boolean>>()
   const ledger = details.filter(({ segType = LEDGER_SEGMENT }) => segType === LEDGER_SEGMENT)
   const inQuestion = new Set(ledger.filter((d) => openCount(d) > 0).map((d) => d.currency))
+  /** Most snapshots ask the same */
+  const checked = new Set<string>()
   for (const { currency, date, amount } of balances) {
     if (!inQuestion.has(currency)) continue
     const rows = ledger.filter((d) => d.currency === currency && d.businessDate.slice(0, 10) <= date)
     const open = rows.filter((d) => openCount(d) > 0)
-    const once = rows.reduce((sum, d) => sum + d.amount * countOf(d), 0)
-    const repeated = open.reduce((sum, d) => sum + d.amount * openCount(d), 0)
-    // Repeats that cancel each other out fit either way, which shows nothing.
-    if (Math.abs(repeated) <= LEDGER_SUM_TOLERANCE * 2) continue
-    for (const countAll of [true, false]) {
-      if (Math.abs(once + (countAll ? repeated : 0) - amount) > LEDGER_SUM_TOLERANCE) continue
-      for (const { id } of open) found.set(id, (found.get(id) ?? new Set()).add(countAll))
-    }
+    const missing = amount - rows.reduce((sum, d) => sum + d.amount * countOf(d), 0)
+    const key = [missing.toFixed(4), ...open.map(({ id }) => id)].join('|')
+    if (checked.has(key)) continue
+    checked.add(key)
+    const answers = certainRepeats(
+      open.map((d) => ({ amount: d.amount, count: openCount(d) })),
+      missing
+    )
+    open.forEach(({ id }, i) => {
+      const answer = answers[i]
+      if (answer !== undefined) found.set(id, (found.get(id) ?? new Set()).add(answer))
+    })
   }
   return new Map(
     [...found].flatMap(([id, answers]) =>

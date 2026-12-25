@@ -72,7 +72,7 @@ Everything except `matches` and `expired` is also in `unresolved`, unless timing
 
 `timing` of a `difference` row is not `null` if entries that the broker booked on another day explain it. `status: "timing"` is settled: a later balance agreed once they were posted. `possible_timing` is not. `events` names them with the dates in `bookedOn`. Each counts once, on its own date.
 
-`differences` lists what the events did not explain in any complete snapshot, also before `opening`. `lastMatched`, `firstSeen` and `matchedAgain` name the snapshots. The period from the first to the last of these is provisional unless `status` is `timing`. The rules are in `portfolio-events.md`.
+`differences` lists what the events did not explain in any complete snapshot, also before `opening`. `lastMatched`, `firstSeen` and `matchedAgain` name the snapshots. All that timing does not settle are in `unresolved` too, also if the balance matched again later. The period from the first to the last of these is provisional unless `status` is `timing`. The rules are in `portfolio-events.md`.
 
 ## Repeated entries
 

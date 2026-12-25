@@ -470,6 +470,52 @@ describe('identical cash entries the broker could not tell apart', () => {
       expect(questions(withBalance([deposit, back], balance(-3000)).events)).toHaveLength(2)
     })
 
+    describe('of which other combinations reach the same balance', () => {
+      const payment = (id: string, type: FundDetailType, amount: number) =>
+        entry(id, type, amount, { symbol: 'S1', repeatIds: [`tiger_fund_${id}2`] })
+      const start = entry('start', 'DEPOSIT_WITHDRAWAL', 1000, { businessDate: '2026-06-01' })
+      const mixed = [payment('d', 'DEPOSIT_WITHDRAWAL', 100), payment('v', 'DIVIDEND', 100)]
+      const tax = payment('t', 'DIVIDEND_TAX', -100)
+      const ledger = (details: BrokerageFundDetail[], amount: number, overrides: DbPortfolioEventOverride[] = []) =>
+        normalizeEvents({ transactions: [], fundDetails: [start, ...details], overrides, balances: [balance(amount)] })
+
+      it('stay open, because one repeat alone would explain it too', () => {
+        // 1100 without repeats. All three give 1200, but so does only the deposit or only the dividend.
+        const { events, links } = ledger([...mixed, tax], 1200)
+        expect(questions(events)).toEqual(['repeated_entry', 'repeated_entry', 'repeated_entry'])
+        expect(cashOf(events)).toBe(1100)
+        expect(links.filter(({ repeats }) => repeats).map(({ repeats }) => repeats?.reason)).toEqual(
+          Array(3).fill('open')
+        )
+      })
+
+      it('are open only where the combinations differ', () => {
+        // With or without the dividend and its tax, the repeated 7 is needed.
+        const result = ledger([payment('v', 'DIVIDEND', 100), tax, payment('x', 'DIVIDEND', 7)], 1014)
+        expect(questions(result.events)).toEqual(['repeated_entry', 'repeated_entry'])
+        expect(repeatsOf(result, 'tiger_fund_x')).toEqual(Array(2).fill({ sent: 2, counted: 2, reason: 'balance' }))
+      })
+
+      it('are settled once an answer leaves a single combination', () => {
+        const answer: DbPortfolioEventOverride = {
+          id: 'o',
+          eventId: 'cash:tiger_fund_d',
+          changes: {},
+          decision: 'count_all',
+          records: [{ recordTable: 'brokerageFundDetails', recordId: 'tiger_fund_d', key: '' }],
+          createdAt: '2026-06-20T00:00:00.000Z',
+        }
+        const { events } = ledger(mixed, 1400, [answer])
+        expect(cashOf(events)).toBe(1400)
+        expect(questions(events)).toEqual([])
+      })
+
+      it('stay open if there are too many of them to tell', () => {
+        const many = Array.from({ length: 13 }, (_, i) => payment(`m${i}`, 'DIVIDEND', 2 ** i))
+        expect(questions(ledger(many, 1000 + 2 * 8191).events)).toHaveLength(13)
+      })
+    })
+
     it('follow an answer, whatever the balance shows', () => {
       const answer: DbPortfolioEventOverride = {
         id: 'o',

@@ -852,10 +852,11 @@ function buildCurrent(data: JsonExportData, exportedAt: Date, codeOf: CodeOf) {
         )
       }
     }
-    // The rows above only cover the last period, and an older difference still matters for the history.
+    // The rows above only compare two snapshots. A difference before or between them still matters for the history.
     for (const difference of differences) {
       const { firstSeen, matchedAgain, status, kind, source, label, segType } = difference
-      if (status === 'timing' || matchedAgain || (opening && firstSeen.valuationDate > opening.valuationDate)) continue
+      if (status === 'timing') continue
+      if (!matchedAgain && opening && firstSeen.valuationDate > opening.valuationDate) continue
       const { securityKey, contract } = instrumentOf(difference)
       const what =
         kind === 'cash'
@@ -865,7 +866,7 @@ function buildCurrent(data: JsonExportData, exportedAt: Date, codeOf: CodeOf) {
       add(
         'older_balance_difference',
         differenceKey(difference),
-        `Since ${firstSeen.valuationDate}, ${nameOf(source)}${segType ? ` ${segType}` : ''} has ${Math.abs(amount)} ${amount > 0 ? 'more' : 'less'} ${what} than the events explain. ${status === 'possible_timing' ? 'Entries booked on another day may explain it, which is not confirmed.' : 'An event may be missing or wrong.'}`
+        `${matchedAgain ? `From ${firstSeen.valuationDate} until before ${matchedAgain.valuationDate}` : `Since ${firstSeen.valuationDate}`}, ${nameOf(source)}${segType ? ` ${segType}` : ''} ${matchedAgain ? 'had' : 'has'} ${Math.abs(amount)} ${amount > 0 ? 'more' : 'less'} ${what} than the events explain. ${status === 'possible_timing' ? 'Entries booked on another day may explain it, which is not confirmed.' : 'An event may be missing or wrong.'}`
       )
     }
     for (const { position } of [...optionOf.values()].filter(({ multiplierAssumed }) => multiplierAssumed)) {

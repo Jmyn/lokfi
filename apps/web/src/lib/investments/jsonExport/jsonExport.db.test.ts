@@ -439,6 +439,31 @@ describe('current export', () => {
       expect(file.unresolved.map(({ kind }) => kind)).toContain('no_balance_check')
     })
 
+    it('keeps an unexplained difference unresolved after the balance is back', async () => {
+      await db.brokerageFundDetails.clear()
+      await db.brokerageTransactions.clear()
+      const base = (await db.portfolioObservations.get('observation:private-1'))!
+      await db.portfolioObservations.delete(base.id)
+      const days = ['15', '16', '17', '18'].map((day, i) => [day, i === 1 ? 1050 : 1000] as const)
+      for (const [day, balance] of days) {
+        const id = `observation:private-${day}`
+        const date = `2026-12-${day}`
+        await db.portfolioObservations.add({ ...base, id, capturedAt: `${date}T22:00:00.000Z`, valuationDate: date })
+        await db.portfolioObservationCash.add(cash(id, 'SEC', 'USD', balance))
+      }
+      const { file } = await current()
+      expect(file.reconciliation.rows).toMatchObject([{ status: 'matches' }])
+      expect(file.reconciliation.differences).toMatchObject([
+        { status: 'unexplained', amount: 50, matchedAgain: { valuationDate: '2026-12-17' } },
+      ])
+      expect(file.unresolved.filter(({ kind }) => kind === 'older_balance_difference')).toMatchObject([
+        {
+          message:
+            'From 2026-12-16 until before 2026-12-17, Tiger SEC had 50 more USD cash than the events explain. An event may be missing or wrong.',
+        },
+      ])
+    })
+
     it('names the entries behind a timing difference and keeps older differences', async () => {
       await addOpening()
       const second = (await db.portfolioObservations.get('observation:private-1'))!
