@@ -33,12 +33,26 @@ export interface CurrencySubtotal {
   cash: number
 }
 
+/** Money in one place: a broker, one of its segments if it has any, and a currency */
+export interface CashPart {
+  source: string
+  segType?: string
+  currency: string
+  amount: number
+  /** In the valuation's currency. Null without an exchange rate, and then it is not in the total. */
+  converted: number | null
+}
+
 export interface PortfolioValuation {
   currency: CurrencyOption
   /** Null when "Original" is selected and several currencies are held: they cannot be added. */
   total: number | null
   /** The cash part of `total`; null in the same case. */
   cash: number | null
+  /** Where `cash` is held. Zero and unknown balances are left out. */
+  cashParts: CashPart[]
+  /** Money invested in funds by broker and currency. Part of `total` as holdings, never of `cash`. */
+  fundParts: CashPart[]
   /** Unconverted amounts for each currency */
   subtotals: CurrencySubtotal[]
   /** False when something held is missing from the total */
@@ -90,12 +104,18 @@ export function countedCashRows<T extends { segType?: string }>(
 }
 
 /** Count one source's cash in one currency once, from its segments or its overall balance. */
-function selectCash(rows: BrokerageAccount[]): { amount: number; missing: boolean; difference: number } {
+function selectCash(rows: BrokerageAccount[]): {
+  counted: BrokerageAccount[]
+  amount: number
+  missing: boolean
+  difference: number
+} {
   const counted = countedCashRows(rows, (row) => row.cashBalance)
   const known = counted.map((row) => row.cashBalance).filter(isNumber)
   const amount = known.reduce((sum, cash) => sum + cash, 0)
   const overall = rows.find((row) => !row.segType)?.cashBalance
   return {
+    counted,
     amount,
     missing: known.length === 0 || known.length < counted.length,
     difference: isNumber(overall) ? amount - overall : 0,
@@ -141,6 +161,15 @@ export function valuePortfolio({
 }): PortfolioValuation {
   const issues: ValuationIssue[] = []
   const comparedSources: string[] = []
+  const cashParts: CashPart[] = []
+  const fundParts: CashPart[] = []
+  const partOf = (source: string, segType: string | undefined, code: string, amount: number): CashPart => ({
+    source,
+    segType,
+    currency: code,
+    amount,
+    converted: currency === 'Original' ? amount : tryConvertAmount(amount, code, currency, fxRates),
+  })
   const byCurrency = new Map<string, CurrencySubtotal>()
   const add = (code: string, part: 'positions' | 'cash', amount: number) => {
     if (amount === 0) return
@@ -168,6 +197,11 @@ export function valuePortfolio({
       amounts.push({ currency: position.currency, amount })
       add(position.currency, 'positions', amount)
     }
+    const funds = held.filter((position) => position.secType === 'FUND')
+    for (const [code, group] of groupBy(funds, (position) => position.currency)) {
+      const amount = group.reduce((sum, position) => sum + (valuePosition(position) ?? 0), 0)
+      if (amount !== 0) fundParts.push(partOf(source, undefined, code, amount))
+    }
     if (unmarked.length > 0) issues.push({ kind: 'missing_mark', source, symbols: unmarked })
 
     if (rows.length === 0) {
@@ -175,7 +209,10 @@ export function valuePortfolio({
       issues.push({ kind: 'missing_cash', source })
     }
     for (const [code, currencyRows] of groupBy(rows, (row) => row.currency)) {
-      const { amount, missing, difference } = selectCash(currencyRows)
+      const { counted, amount, missing, difference } = selectCash(currencyRows)
+      for (const { segType, cashBalance } of counted) {
+        if (isNumber(cashBalance) && cashBalance !== 0) cashParts.push(partOf(source, segType, code, cashBalance))
+      }
       amounts.push({ currency: code, amount })
       add(code, 'cash', amount)
       if (missing) {
@@ -238,6 +275,8 @@ export function valuePortfolio({
     currency,
     total,
     cash,
+    cashParts,
+    fundParts,
     subtotals,
     complete: !issues.some(({ kind }) => kind === 'missing_mark' || kind === 'missing_cash' || kind === 'missing_fx'),
     issues,

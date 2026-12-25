@@ -73,6 +73,44 @@ describe('cash selection', () => {
     expect(result.total).toBe(140)
   })
 
+  it('says where the counted cash is held, and the parts add up to it', () => {
+    const result = value(
+      [],
+      [
+        cash('USD', undefined, 350),
+        cash('USD', 'SEC', 300),
+        cash('USD', 'FUND', 50),
+        cash('USD', 'FUT', 0),
+        cash('SGD', 'SEC', -25),
+        cash('CNH', 'SEC', 7),
+        cash('USD', undefined, 40, { source: 'cdc' }),
+      ]
+    )
+    expect(result.cashParts).toEqual([
+      { source: 'cdc', segType: undefined, currency: 'USD', amount: 40, converted: 40 },
+      { source: 'tiger', segType: 'SEC', currency: 'USD', amount: 300, converted: 300 },
+      { source: 'tiger', segType: 'FUND', currency: 'USD', amount: 50, converted: 50 },
+      { source: 'tiger', segType: 'SEC', currency: 'SGD', amount: -25, converted: -20 },
+      { source: 'tiger', segType: 'SEC', currency: 'CNH', amount: 7, converted: null },
+    ])
+    expect(result.cashParts.reduce((sum, part) => sum + (part.converted ?? 0), 0)).toBe(result.cash)
+  })
+
+  it('reports money invested in funds without counting it as cash', () => {
+    const result = value(
+      [
+        position({ symbol: 'A', secType: 'FUND', marketValue: 400 }),
+        position({ symbol: 'B', secType: 'FUND', marketValue: 100 }),
+        position({ symbol: 'C', marketValue: 70 }),
+      ],
+      [cash('USD', 'SEC', 30), cash('USD', 'FUND', 0)]
+    )
+    expect(result).toMatchObject({ total: 600, cash: 30 })
+    expect(result.fundParts).toEqual([
+      { source: 'tiger', segType: undefined, currency: 'USD', amount: 500, converted: 500 },
+    ])
+  })
+
   it('treats zero as known and an absent balance as missing', () => {
     expect(value([], [cash('USD', 'SEC', 0)])).toMatchObject({ total: 0, complete: true })
     expect(value([], [cash('USD', 'SEC', undefined)])).toMatchObject({ total: 0, complete: false })

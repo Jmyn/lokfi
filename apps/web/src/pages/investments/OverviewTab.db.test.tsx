@@ -86,7 +86,46 @@ it('no longer records anything by being shown', async () => {
     updatedAt: '2026-12-23T22:00:00.000Z',
   })
   show('USD')
-  expect(await screen.findByText('USD 5.00')).toBeInTheDocument()
+  expect(await screen.findByText('Cash: USD 5.00')).toBeInTheDocument()
   expect(await db.portfolioSnapshots.count()).toBe(0)
   expect(await db.portfolioObservations.count()).toBe(0)
+})
+
+it('lists which broker holds the cash, and in which currency', async () => {
+  const updatedAt = '2026-12-23T12:00:00.000Z'
+  await db.brokerageAccounts.bulkAdd([
+    { id: 'tiger_USD_SEC', source: 'tiger', currency: 'USD', segType: 'SEC', cashBalance: 1000, updatedAt },
+    { id: 'tiger_USD_FUND', source: 'tiger', currency: 'USD', segType: 'FUND', cashBalance: 0, updatedAt },
+    { id: 'tiger_HKD_SEC', source: 'tiger', currency: 'HKD', segType: 'SEC', cashBalance: 80, updatedAt },
+    { id: 'cdc_USD', source: 'cdc', currency: 'USD', cashBalance: 200, updatedAt },
+  ])
+  show('SGD')
+  const list = await screen.findByLabelText('Where the cash is held')
+  const texts = (selector: string) => [...list.querySelectorAll(selector)].map((node) => node.textContent)
+  expect(screen.getByText('Cash: SGD 1,560.00')).toBeInTheDocument()
+  expect(texts('dt')).toEqual(['Crypto.com Exchange', 'Tiger', 'Tiger'])
+  expect(texts('dd')).toEqual(['USD 200.00= SGD 260.00', 'HKD 80.00not included', 'USD 1,000.00= SGD 1,300.00'])
+
+  await db.brokerageAccounts.update('tiger_USD_FUND', { cashBalance: 50 })
+  expect(await screen.findByText('Tiger fund account')).toBeInTheDocument()
+  expect(screen.getAllByText('Tiger securities account')).toHaveLength(2)
+})
+
+it('shows money invested in funds apart from the cash', async () => {
+  const row = { source: 'tiger' as const, currency: 'USD', updatedAt: '2026-12-23T12:00:00.000Z' }
+  await db.brokerageAccounts.add({ ...row, id: 'tiger_USD_SEC', segType: 'SEC', cashBalance: 1000 })
+  await db.brokeragePositions.add({
+    ...row,
+    id: 'DEMO_FUND_tiger',
+    symbol: 'DEMO',
+    secType: 'FUND',
+    quantity: 50,
+    avgCost: 100,
+    marketValue: 5000,
+  })
+  show('USD')
+  expect(await screen.findByLabelText('Invested in funds')).toHaveTextContent('TigerUSD 5,000.00')
+  expect(screen.getByLabelText('Where the cash is held')).toHaveTextContent('TigerUSD 1,000.00')
+  expect(screen.getByText('USD 6,000.00')).toBeInTheDocument()
+  expect(screen.getByText('Cash: USD 1,000.00')).toBeInTheDocument()
 })
