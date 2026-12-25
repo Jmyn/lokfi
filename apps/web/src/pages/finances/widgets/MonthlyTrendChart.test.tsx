@@ -41,6 +41,23 @@ it('anchors a To-only heatmap to the historical end date and includes that day',
   }
 })
 
+it('distinguishes no matching transactions from reversed dates without drawing a bar', () => {
+  const original = { ...finances }
+  try {
+    finances.transactions = []
+    finances.filters = { dateFrom: '2026-12-01', dateTo: '' }
+    const { container, rerender } = render(<MonthlyTrendChart />)
+    expect(screen.getByText(/No transactions match/)).toBeVisible()
+    expect(screen.queryByText(/120 months/)).toBeNull()
+    finances.filters = { dateFrom: '2026-12-25', dateTo: '2026-12-01' }
+    rerender(<MonthlyTrendChart />)
+    expect(screen.getByText(/start date on or before/)).toBeVisible()
+    expect(container.querySelector('svg')).toBeNull()
+  } finally {
+    Object.assign(finances, original)
+  }
+})
+
 it('shows zero spending on hover with income only', () => {
   const original = finances.transactions
   try {

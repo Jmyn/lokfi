@@ -3,6 +3,7 @@ import { useAskLokfiWorkspace } from '../ask/AskLokfiContext'
 import { defaultFilters } from '../transactions/filterTypes'
 import { FinancesFilterProvider, useFinances } from './FinancesContext'
 import { FinancesFilters } from './FinancesFilters'
+import { dateFilterError, noTransactions } from './monthlyTotals'
 import { AverageIncome } from './widgets/AverageIncome'
 import { AverageSpending } from './widgets/AverageSpending'
 import { CategoryBreakdown } from './widgets/CategoryBreakdown'
@@ -37,14 +38,13 @@ function FinancesContent() {
     )
   }
 
-  if (transactions.length === 0) {
+  const error = dateFilterError(filters.dateFrom, filters.dateTo)
+  if (error || transactions.length === 0) {
     return (
       <div className="space-y-6 p-6 max-w-6xl">
         <FinancesFilters />
         <div className="flex flex-col items-center justify-center py-20">
-          <p className="text-gray-500 dark:text-gray-400">
-            No transactions match your filters. Try adjusting or clearing them.
-          </p>
+          <p className="text-gray-500 dark:text-gray-400">{error ?? noTransactions}</p>
         </div>
       </div>
     )

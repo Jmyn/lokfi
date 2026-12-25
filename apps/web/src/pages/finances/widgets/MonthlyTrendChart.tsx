@@ -5,7 +5,7 @@ import { AXIS_TICK, CURSOR_STYLE, TOOLTIP_STYLE } from '../../../lib/charts/char
 import { fmt, formatMonth } from '../../../lib/format'
 import { useFinances } from '../FinancesContext'
 import { inputCls, inputStyle } from '../financesStyles'
-import { MAX_CHART_MONTHS, monthlyTotals } from '../monthlyTotals'
+import { monthlyTotals } from '../monthlyTotals'
 
 export function MonthlyTrendChart() {
   const {
@@ -38,7 +38,10 @@ export function MonthlyTrendChart() {
       document.removeEventListener('keydown', handleKey)
     }
   }, [pinnedMonth])
-  const data = useMemo(() => monthlyTotals(transactions, dateFrom, dateTo), [transactions, dateFrom, dateTo])
+  const { data, message } = useMemo(
+    () => monthlyTotals(transactions, dateFrom, dateTo),
+    [transactions, dateFrom, dateTo]
+  )
   const singleYear = data[0]?.month.slice(0, 4) === data.at(-1)?.month.slice(0, 4)
   const series = useMemo(() => {
     const ids = new Set(data.flatMap(({ byCategory }) => [...byCategory.keys()]))
@@ -58,15 +61,13 @@ export function MonthlyTrendChart() {
     ? series.filter((item) => item.value(selected) > 0).sort((a, b) => b.value(selected) - a.value(selected))
     : []
 
-  if (!data.length) {
+  if (message) {
     return (
       <section className="space-y-3">
         <h2 className="text-xs font-semibold uppercase tracking-widest text-gray-500 dark:text-gray-400">
           {showTrend ? 'Monthly Trend' : 'Monthly Spending'}
         </h2>
-        <p className="text-sm text-gray-500 dark:text-gray-400">
-          Choose a valid date range of up to {MAX_CHART_MONTHS} months.
-        </p>
+        <p className="text-sm text-gray-500 dark:text-gray-400">{message}</p>
       </section>
     )
   }
