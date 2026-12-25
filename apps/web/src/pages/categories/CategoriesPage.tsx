@@ -1,6 +1,7 @@
 import { useLiveQuery } from 'dexie-react-hooks'
 import { Pencil } from 'lucide-react'
 import { useState } from 'react'
+import { getBackupRestoreRevision } from '../../lib/db/backup'
 import { db } from '../../lib/db/db'
 import { type DbCategory, defaultCategories } from '../../lib/db/seedCategories'
 
@@ -8,8 +9,12 @@ const defaultIds = new Set(defaultCategories.map((category) => category.id))
 
 export function CategoriesPage() {
   const categories = useLiveQuery(async () => {
-    const all = (await db.categories.toArray()).sort((a, b) => a.name.localeCompare(b.name))
+    const [all, backupRevision] = await db.transaction('r', db.categories, db.settings, () =>
+      Promise.all([db.categories.toArray(), getBackupRestoreRevision(db)])
+    )
+    all.sort((a, b) => a.name.localeCompare(b.name))
     return {
+      backupRevision,
       custom: all.filter(({ id }) => !defaultIds.has(id)),
       defaults: all.filter(({ id }) => defaultIds.has(id)),
     }
@@ -46,7 +51,11 @@ export function CategoriesPage() {
               style={{ borderColor: 'var(--border)' }}
             >
               {editingId === category.id ? (
-                <CategoryForm category={category} onClose={() => setEditingId(null)} />
+                <CategoryForm
+                  category={category}
+                  backupRevision={categories.backupRevision}
+                  onClose={() => setEditingId(null)}
+                />
               ) : (
                 <>
                   <CategoryLabel category={category} />
@@ -108,8 +117,16 @@ function selectName(input: HTMLInputElement | null) {
   input?.select()
 }
 
-function CategoryForm({ category, onClose }: { category: DbCategory; onClose: () => void }) {
-  const [original] = useState(category)
+function CategoryForm({
+  category,
+  backupRevision,
+  onClose,
+}: {
+  category: DbCategory
+  backupRevision: string | null
+  onClose: () => void
+}) {
+  const [original] = useState({ ...category, backupRevision })
   const [draft, setDraft] = useState(category.name)
   const [color, setColor] = useState(category.color)
   const [error, setError] = useState('')
@@ -123,7 +140,10 @@ function CategoryForm({ category, onClose }: { category: DbCategory; onClose: ()
     if (!name || saving || (!nameChanged && !colorChanged)) return
     setSaving(true)
     try {
-      const message = await db.transaction('rw', db.categories, async () => {
+      const message = await db.transaction('rw', db.categories, db.settings, async () => {
+        if ((await getBackupRestoreRevision(db)) !== original.backupRevision) {
+          return 'A backup was restored. Cancel and reopen the category to edit it.'
+        }
         const current = await db.categories.get(original.id)
         if (
           !current ||

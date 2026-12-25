@@ -1,6 +1,7 @@
 import 'fake-indexeddb/auto'
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, expect, it } from 'vitest'
+import { buildBackupPayload, importBackupPayload } from '../../lib/db/backup'
 import { db } from '../../lib/db/db'
 import { defaultCategories } from '../../lib/db/seedCategories'
 import { CategoriesPage } from './CategoriesPage'
@@ -35,9 +36,24 @@ it.each(['Pets', 'Pet care'])('saves a new colour with the name %s', async (name
   fireEvent.change(screen.getByLabelText('Category colour'), { target: { value: '#123abc' } })
   fireEvent.change(screen.getByLabelText('Category name'), { target: { value: name } })
   fireEvent.click(screen.getByText('Save'))
+  await waitFor(() => expect(screen.getByText(name).previousElementSibling).toHaveStyle({ backgroundColor: '#123abc' }))
   fireEvent.click(await screen.findByRole('button', { name: `Edit ${name}` }))
   expect(screen.getByLabelText('Category colour')).toHaveValue('#123abc')
   expect(await db.categories.get(category.id)).toEqual({ ...category, name, color: '#123abc' })
+})
+
+it.each([
+  ['Category name', 'Cats'],
+  ['Category colour', '#123abc'],
+])('rejects a pending %s edit after an identical backup is restored', async (label, value) => {
+  const backup = await buildBackupPayload(db)
+  fireEvent.change(screen.getByLabelText(label), { target: { value } })
+  await act(async () => {
+    await importBackupPayload(db, backup)
+  })
+  fireEvent.click(screen.getByText('Save'))
+  expect(await screen.findByRole('alert')).toHaveTextContent(/backup was restored/i)
+  expect(await db.categories.get(category.id)).toEqual(category)
 })
 
 it('preserves a concurrent rename when saving only the colour', async () => {
