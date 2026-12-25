@@ -3,7 +3,7 @@ import { ArrowRight, Edit3, FlaskConical, Plus, Trash2, Wand2 } from 'lucide-rea
 import { useState } from 'react'
 import { db } from '../../lib/db/db'
 import type { DbRule, DbTransaction } from '../../lib/db/db'
-import { evaluateRules } from '../../lib/rules/evaluateRules'
+import { compareRulePriority, findMatchingRule } from '../../lib/rules/evaluateRules'
 import { RuleEditorModal } from './RuleEditorModal'
 
 export function RulesPage() {
@@ -35,49 +35,15 @@ export function RulesPage() {
     const mockTxn = {
       description: simDesc,
       source: simSrc,
-      transactionValue: Number(simVal),
+      transactionValue: simVal === '' ? undefined : Number(simVal),
       accountNo: '',
     } as unknown as DbTransaction
 
-    const sortedRules = [...rules].sort((a, b) => a.priority - b.priority)
-    const matchCatId = evaluateRules(mockTxn, sortedRules)
-    if (!matchCatId) {
-      setSimResult('NO_MATCH')
-    } else {
-      let foundRule = null
-      for (const r of sortedRules) {
-        if (!r.conditions || !r.conditions.length) continue
-        const hasMatch = r.conditions.every((cond) => {
-          const fieldVal = mockTxn[cond.field]
-          if (fieldVal === undefined) return false
-          if (cond.field === 'transactionValue') {
-            const nv = Number(fieldVal)
-            if (cond.operation === 'gt') return nv > Number(cond.value)
-            if (cond.operation === 'lt') return nv < Number(cond.value)
-            if (cond.operation === 'between' && Array.isArray(cond.value))
-              return nv >= cond.value[0] && nv <= cond.value[1]
-            return false
-          }
-          const sv = String(fieldVal).toLowerCase()
-          const cv = String(cond.value).toLowerCase()
-          if (cond.operation === 'contains') return sv.includes(cv)
-          if (cond.operation === 'equals') return sv === cv
-          if (cond.operation === 'startsWith') return sv.startsWith(cv)
-          if (cond.operation === 'regex') return new RegExp(String(cond.value), 'i').test(String(fieldVal))
-          return false
-        })
-        if (hasMatch) {
-          foundRule = r
-          break
-        }
-      }
-      if (foundRule) {
-        const cat = catMap.get(foundRule.category)
-        setSimResult({ ruleName: foundRule.name, catName: cat ? cat.name : 'Unknown Category' })
-      } else {
-        setSimResult('NO_MATCH')
-      }
-    }
+    const sortedRules = [...rules].sort(compareRulePriority)
+    const match = findMatchingRule(mockTxn, sortedRules)
+    setSimResult(
+      match ? { ruleName: match.name, catName: catMap.get(match.category)?.name ?? 'Unknown Category' } : 'NO_MATCH'
+    )
   }
 
   const inputCls =
@@ -300,6 +266,7 @@ export function RulesPage() {
           rule={editorRule === 'CREATE' ? undefined : editorRule}
           onClose={() => setEditorRule(null)}
           onSaved={(count) => {
+            setSimResult(null)
             setToast(`Rule saved — ${count} transaction${count !== 1 ? 's' : ''} categorized`)
             setTimeout(() => setToast(null), 3500)
           }}

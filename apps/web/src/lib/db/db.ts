@@ -42,7 +42,7 @@ export interface DbTransaction {
 
 export interface RuleCondition {
   field: 'description' | 'source' | 'accountNo' | 'transactionValue'
-  operation: 'contains' | 'equals' | 'startsWith' | 'regex' | 'gt' | 'lt' | 'between'
+  operation: 'contains' | 'equals' | 'startsWith' | 'regex' | 'gt' | 'gte' | 'lt' | 'lte' | 'between'
   value: string | number | [number, number]
 }
 

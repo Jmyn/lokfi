@@ -1,5 +1,10 @@
 import type { DbRule, DbTransaction, RuleCondition } from '../db/db'
 
+// IndexedDB orders equal priority index entries by their primary key (rule ID).
+export function compareRulePriority(a: DbRule, b: DbRule): number {
+  return a.priority - b.priority || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+}
+
 export function matchesCondition(txn: DbTransaction, cond: RuleCondition): boolean {
   const fieldValue = txn[cond.field]
 
@@ -13,10 +18,16 @@ export function matchesCondition(txn: DbTransaction, cond: RuleCondition): boole
     if (isNaN(numValue)) return false
 
     switch (cond.operation) {
+      case 'equals':
+        return numValue === Number(cond.value)
       case 'gt':
         return numValue > Number(cond.value)
+      case 'gte':
+        return numValue >= Number(cond.value)
       case 'lt':
         return numValue < Number(cond.value)
+      case 'lte':
+        return numValue <= Number(cond.value)
       case 'between': {
         if (Array.isArray(cond.value) && cond.value.length === 2) {
           const [min, max] = cond.value
@@ -55,9 +66,9 @@ export function matchesCondition(txn: DbTransaction, cond: RuleCondition): boole
 /**
  * Evaluates a transaction against a list of rules.
  * Rules MUST be pre-sorted by priority (lower number = higher priority).
- * Returns the category ID of the first matching rule, or null if none match.
+ * Returns the first matching rule, or null if none match.
  */
-export function evaluateRules(txn: DbTransaction, rules: DbRule[]): string | null {
+export function findMatchingRule(txn: DbTransaction, rules: DbRule[]): DbRule | null {
   for (const rule of rules) {
     if (!rule.conditions || rule.conditions.length === 0) continue
 
@@ -65,9 +76,13 @@ export function evaluateRules(txn: DbTransaction, rules: DbRule[]): string | nul
     const ruleMatches = rule.conditions.every((cond) => matchesCondition(txn, cond))
 
     if (ruleMatches) {
-      return rule.category
+      return rule
     }
   }
 
   return null
+}
+
+export function evaluateRules(txn: DbTransaction, rules: DbRule[]): string | null {
+  return findMatchingRule(txn, rules)?.category ?? null
 }
