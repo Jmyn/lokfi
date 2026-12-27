@@ -1,9 +1,7 @@
+import { toYYYYMMDD } from '../../lib/format'
 import { useFinances } from './FinancesContext'
 
-const inputCls =
-  'text-xs border rounded-full px-3 py-1.5 bg-white dark:bg-gray-900 text-gray-900 dark:text-white transition-colors focus:outline-none focus:ring-2 focus:ring-offset-0'
-
-const inputStyle = { borderColor: 'var(--border)' }
+import { inputCls, inputStyle } from './financesStyles'
 
 const PRESETS: { label: string; from: () => string; to: () => string }[] = [
   {
@@ -35,7 +33,7 @@ const PRESETS: { label: string; from: () => string; to: () => string }[] = [
   {
     label: 'YTD',
     from: () => `${new Date().getFullYear()}-01-01`,
-    to: () => '',
+    to: () => toYYYYMMDD(new Date()),
   },
   {
     label: 'All time',
@@ -47,6 +45,7 @@ const PRESETS: { label: string; from: () => string; to: () => string }[] = [
 export function FinancesFilters() {
   const { filters, setFilters, categories, allTransactions } = useFinances()
 
+  const sortedCategories = [...categories].sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }))
   const accounts = [...new Set(allTransactions.map((t) => t.accountNo))].sort()
 
   function toggleCategory(id: string) {
@@ -151,7 +150,7 @@ export function FinancesFilters() {
               </span>
             )}
           </span>
-          {categories.map((cat) => {
+          {sortedCategories.map((cat) => {
             const active = filters.categoryIds.includes(cat.id)
             return (
               <button

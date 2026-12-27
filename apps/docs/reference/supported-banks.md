@@ -6,7 +6,8 @@
 | ---- | ----- | ------ | --- | ----- |
 | **OCBC** | — | ✅ | ✅ | PDF credit/debit statements & CSV transaction history |
 | **Citibank** | — | ✅ | Planned | Singapore credit card statements in SGD (PDF) |
-| **UOB** | — | — | Planned | |
+| **UOB** | — | ✅ | Planned | Credit card statements (PDF) |
+| **American Express (AMEX)** | — | ✅ | — | Singapore credit card statements (PDF) |
 | **Crypto.com** | ✅ | — | ✅ | CSV card transaction history |
 | **DBS / POSB** | Planned | Planned | Planned | Phase 2 |
 | **Standard Chartered** | Planned | Planned | Planned | Phase 4 |
@@ -23,6 +24,14 @@
 ### Citibank
 
 Lokfi auto-detects Singapore credit card statements in SGD as **Citibank Credit PDF**. It imports purchases, fees, payments, and refunds across all transaction pages.
+
+### UOB
+
+Lokfi detects UOB credit card statements as **UOB Credit PDF**.
+
+### American Express (AMEX)
+
+Lokfi detects American Express Singapore credit card statements as **Amex Credit PDF**.
 
 ### Crypto.com
 - **CSV**: Supports card transaction history exports

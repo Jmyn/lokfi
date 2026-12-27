@@ -8,22 +8,41 @@ The dashboard is composed of modular widgets that can help you understand your m
 
 ### Key Performance Indicators (KPI Row)
 
-- **Total Spending** — Sum of all expenses in the selected period
-- **Total Income** — Sum of all income in the selected period
-- **Net Savings** — Income minus spending
-- **Savings Rate** — Savings as a percentage of income
+- **Total spent** — Sum of all expenses in the selected period
+- **Savings rate** — Savings as a percentage of income
+- **Monthly average** — Total spending divided by the number of months with expenses
+- **Top category** — The category with the highest spending
+
+### Savings Rate
+
+The gauge shows your savings rate alongside total income and spending for the selected period. Net savings equal income minus spending.
+
+### Monthly Spending
+
+The default **Expenses** view shows one stacked bar per month. Each colour represents a category. Expenses without a category appear under **Uncategorised**.
+
+Choose **YTD** to see spending from 1 January through today. In December, the chart shows all 12 months, including the current partial month. Months with no spending keep their place on the axis and show zero expenses.
+
+#### Inspect a month
+
+1. Hover over a month to see its total and a breakdown by category, largest amount first.
+2. Click a bar to keep that month selected while you move the pointer away or scroll through the breakdown.
+3. While the breakdown is pinned, hover over another month to see its total without changing the breakdown.
+4. Click another bar or use the month dropdown to change the selection. To resume hover previews, click outside the bars and breakdown or press **Esc**.
+
+Selecting a month here only changes the breakdown. Use the date filters at the top to change the period for the whole dashboard.
 
 ### Monthly Trend Chart
 
-A line chart showing your income and spending trends over time. Hover over any point to see the breakdown for that month.
+Select **Income & expenses** to switch to the **Monthly Trend** area chart. Hover over a month to see both totals. Select **Expenses** to return to the stacked bars.
 
 ### Category Breakdown
 
-A visual breakdown of spending by category — either as a bar chart or treemap. Quickly see which categories consume the largest share of your budget.
+The **Spending by Category** doughnut chart shows each category’s share of categorised expenses. Quickly see which categories consume the largest share of your budget.
 
 ### Top Merchants
 
-The most frequent merchants or payees in your transactions. Useful for spotting recurring expenses.
+The top 10 merchants or payees by total spending, with the transaction count for each. Useful for spotting recurring expenses.
 
 ### Category Budget Bars
 
@@ -35,44 +54,34 @@ A calendar heatmap showing spending intensity by day — similar to GitHub's con
 
 ### Average Income & Spending
 
-Running averages computed over the selected date range.
+Choose daily, weekly or monthly averages for income and spending over the span of filtered transactions.
 
 ## Period Selection
 
-Use the period picker to change the view:
+Use the period picker to change the view.
 
-- **This Month** — Current month to date
-- **Last Month** — Previous full month
-- **Last 3 Months** — Rolling quarter
-- **Last 12 Months** — Rolling year
-- **Year to Date** — Since January 1st
-- **Custom Range** — Pick any start and end date
+- **This month** — From the first day of the current month
+- **Last 3m** — From three months ago
+- **Last 6m** — From six months ago
+- **YTD** (Year to Date) — From 1 January through today
+- **All time** — Remove both date limits
+- **Custom Range** — Pick any start and end date using **From** and **To**
+
+The monthly chart and spending heatmap each support up to 120 calendar months. If a chart asks for a shorter range, adjust **From** or **To** to see it.
 
 ## Currency
 
-All amounts are displayed in your preferred currency. Lokfi supports:
-
-- **SGD** — Singapore Dollar (default)
-- **USD** — US Dollar
-- **EUR** — Euro
-- **MYR** — Malaysian Ringgit
-- **IDR** — Indonesian Rupiah
-- **THB** — Thai Baht
-- **JPY** — Japanese Yen
-- **CNY** — Chinese Yuan
-- **HKD** — Hong Kong Dollar
-- **GBP** — British Pound
-
-> Exchange rates are fetched from the Frankfurter API (free, open-source) when available, with a fallback cache. All FX conversion happens locally.
+The Finances dashboard displays amounts in Singapore dollars (SGD). The currency selector and exchange rates in [Investments](./investments) apply separately to your portfolio.
 
 ## Filtering
 
-The dashboard filters apply to all widgets simultaneously:
+The dashboard filters apply to all widgets simultaneously.
 
 - **Date Range** — As described above
 - **Account** — Filter to specific bank accounts
-- **Category** — Include or exclude categories
-- **Source Type** — Filter by PDF, CSV, or brokerage data
+- **Category** — Include or exclude categories. Categories are listed alphabetically. With all categories selected, the dashboard also includes uncategorised transactions.
+
+**Clear filters** removes the date limits and selects all categories and accounts.
 
 ## Privacy Note
 

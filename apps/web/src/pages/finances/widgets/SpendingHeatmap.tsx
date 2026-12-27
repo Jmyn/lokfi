@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
-import { fmt } from '../../../lib/format'
+import { fmt, toYYYYMMDD } from '../../../lib/format'
 import { useFinances } from '../FinancesContext'
+import { MAX_CHART_MONTHS, validChartRange } from '../monthlyTotals'
 
 const CELL = 14
 const GAP = 2
@@ -29,17 +30,21 @@ export function SpendingHeatmap() {
   const [tooltip, setTooltip] = useState<TooltipData | null>(null)
 
   const { cells, weeks, maxSpend, monthLabels } = useMemo(() => {
-    // Determine date range: use filter dates or default to last 6 months
-    const today = new Date()
-    const endDate = filters.dateTo ? new Date(filters.dateTo) : today
-    let startDate = filters.dateFrom
-      ? new Date(filters.dateFrom)
-      : new Date(today.getFullYear(), today.getMonth() - 6, today.getDate())
+    // Keep calendar arithmetic in UTC to match the YYYY-MM-DD transaction keys.
+    const endDate = new Date(filters.dateTo || toYYYYMMDD(new Date()))
+    const startDate = filters.dateFrom ? new Date(filters.dateFrom) : new Date(endDate)
+    if (!filters.dateFrom) {
+      // Start at the target month's last day, then clamp dates such as 31 August to February.
+      startDate.setUTCMonth(endDate.getUTCMonth() - 5, 0)
+      startDate.setUTCDate(Math.min(endDate.getUTCDate(), startDate.getUTCDate()))
+    }
+
+    if (!validChartRange(startDate, endDate)) {
+      return { cells: [], weeks: 0, maxSpend: 0, monthLabels: [] }
+    }
 
     // Align start to Sunday
-    const startDay = startDate.getDay()
-    startDate = new Date(startDate)
-    startDate.setDate(startDate.getDate() - startDay)
+    startDate.setUTCDate(startDate.getUTCDate() - startDate.getUTCDay())
 
     // Build daily spend map
     const dailySpend = new Map<string, number>()
@@ -57,12 +62,12 @@ export function SpendingHeatmap() {
 
     while (d <= endDate) {
       const dateStr = d.toISOString().slice(0, 10)
-      const row = d.getDay()
+      const row = d.getUTCDay()
       if (row === 0 && cellList.length > 0) col++
       const amount = dailySpend.get(dateStr) ?? 0
       if (amount > max) max = amount
       cellList.push({ date: dateStr, amount, col, row })
-      d.setDate(d.getDate() + 1)
+      d.setUTCDate(d.getUTCDate() + 1)
     }
 
     // Month labels
@@ -73,7 +78,7 @@ export function SpendingHeatmap() {
       if (month !== lastMonth && cell.row === 0) {
         const dt = new Date(cell.date)
         labels.push({
-          label: dt.toLocaleDateString('en-SG', { month: 'short' }),
+          label: dt.toLocaleDateString('en-SG', { month: 'short', timeZone: 'UTC' }),
           col: cell.col,
         })
         lastMonth = month
@@ -89,7 +94,7 @@ export function SpendingHeatmap() {
         <h2 className="text-xs font-semibold uppercase tracking-widest text-gray-500 dark:text-gray-400">
           Spending Heatmap
         </h2>
-        <p className="text-sm text-gray-400">No expense data for the selected period.</p>
+        <p className="text-sm text-gray-400">Choose a valid date range of up to {MAX_CHART_MONTHS} months.</p>
       </section>
     )
   }
