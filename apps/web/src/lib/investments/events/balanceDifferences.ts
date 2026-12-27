@@ -12,7 +12,7 @@ import { hasExpired, isIncluded } from './reconcileEvents'
 
 /** An entry can be dated this many days away from the snapshot that shows its cash */
 const NEAR_DAYS = 5
-/** More entries than this have too many combinations for a matching sum to mean anything */
+/** More entries or payments than this have too many combinations for a matching sum to mean anything */
 const MAX_COMBINED = 12
 const CENT = 0.01
 
@@ -220,7 +220,11 @@ export function findDifferences(points: BalancePoint[], series: BalanceSeries): 
         ...near.map((row) => [row]),
         ...days.filter(({ length }) => length > 2).flatMap((rows) => rows.map((out) => rows.filter((r) => r !== out))),
       ],
-      () => (near.length <= MAX_COMBINED ? subsetsOf(near) : []),
+      () => {
+        if (near.length <= MAX_COMBINED) return subsetsOf(near)
+        const payments = paymentsAround(near)
+        return payments.length <= MAX_COMBINED ? subsetsOf(payments).map((rows) => rows.flat()) : []
+      },
     ]
     for (const tier of tiers) {
       const found = tier().filter(fits)
@@ -257,6 +261,29 @@ export function findDifferences(points: BalancePoint[], series: BalanceSeries): 
       isExact: all.every(({ isExact }) => isExact),
     }
   }
+}
+
+/**
+ * The payments of the last day a snapshot includes and of the next day. While a broker books
+ * these days, a balance can lack some payments of the first and already have some of the second.
+ * One dividend and one tax belong together. With more of them nothing says which do, so each entry stands alone.
+ */
+function paymentsAround<T extends { move: Move; isPosted: boolean }>(rows: T[]): T[][] {
+  const dated = rows.filter(({ move }) => move.at.length === 10)
+  const days = (posted: boolean) =>
+    dated
+      .filter(({ isPosted }) => isPosted === posted)
+      .map(({ move }) => move.at)
+      .sort()
+  const around = [days(true).at(-1), days(false)[0]]
+  const payments = groupBy(
+    dated.filter(({ move }) => around.includes(move.at)),
+    ({ move }) => `${move.at}|${move.payment ?? `entry ${rows.findIndex((row) => row.move === move)}`}`
+  )
+  return [...payments.values()].flatMap((entries) => {
+    const dividends = entries.filter(({ move }) => Number(move.amount) > 0).length
+    return entries.length === 2 && dividends === 1 ? [entries] : entries.map((entry) => [entry])
+  })
 }
 
 function firstIncluding(points: BalancePoint[], source: string, at: string): number {
