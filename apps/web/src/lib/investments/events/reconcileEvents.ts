@@ -74,7 +74,7 @@ export interface Move {
   eventId: string
   at: string
   amount?: number
-  /** The broker pays a dividend and takes its tax together, so both have the same one */
+  /** Whose dividend this pays, or takes the tax of. Not a payment ID: several on one day have the same. */
   payment?: string
 }
 
@@ -92,7 +92,6 @@ export function movesOf(events: DbPortfolioEvent[], points: BalancePoint[]): Mov
 
   for (const event of events) {
     const { id: eventId, source, currency, occurredAt, securityKey, symbol, identifier, quantity, type } = event
-    const paidBy = type === 'DIVIDEND' || type === 'DIVIDEND_TAX' ? (securityKey ?? symbol) : undefined
     // The other record in question already counts this cash.
     const countedElsewhere = event.review?.some((r) => r.kind === 'possible_same_trade') ?? false
     // Cash can be booked on a later day than the units, and on more than one day.
@@ -102,6 +101,9 @@ export function movesOf(events: DbPortfolioEvent[], points: BalancePoint[]): Mov
       // Crypto.com holds every currency but USD as units.
       const isUnits = source === 'cdc' && currency !== 'USD'
       const key = isUnits ? unitKey(source, `CRYPTO:${currency}`) : cashKey(source, segment, currency)
+      // A refunded tax does not come with a dividend.
+      const isPayment = (type === 'DIVIDEND' && Number(amount) > 0) || (type === 'DIVIDEND_TAX' && Number(amount) < 0)
+      const payment = isPayment ? (securityKey ?? symbol) : undefined
       moves.push({
         kind: isUnits ? 'units' : 'cash',
         source,
@@ -109,7 +111,7 @@ export function movesOf(events: DbPortfolioEvent[], points: BalancePoint[]): Mov
         eventId,
         at,
         amount,
-        ...(paidBy && { payment: paidBy }),
+        ...(payment && { payment }),
       })
     }
     // The broker holds the legs of a combination, which this event does not name.

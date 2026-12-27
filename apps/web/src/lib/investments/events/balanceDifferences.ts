@@ -266,6 +266,7 @@ export function findDifferences(points: BalancePoint[], series: BalanceSeries): 
 /**
  * The payments of the last day a snapshot includes and of the next day. While a broker books
  * these days, a balance can lack some payments of the first and already have some of the second.
+ * One dividend and one tax belong together. With more of them nothing says which do, so each entry stands alone.
  */
 function paymentsAround<T extends { move: Move; isPosted: boolean }>(rows: T[]): T[][] {
   const dated = rows.filter(({ move }) => move.at.length === 10)
@@ -279,7 +280,10 @@ function paymentsAround<T extends { move: Move; isPosted: boolean }>(rows: T[]):
     dated.filter(({ move }) => around.includes(move.at)),
     ({ move }) => `${move.at}|${move.payment ?? `entry ${rows.findIndex((row) => row.move === move)}`}`
   )
-  return [...payments.values()]
+  return [...payments.values()].flatMap((entries) => {
+    const dividends = entries.filter(({ move }) => Number(move.amount) > 0).length
+    return entries.length === 2 && dividends === 1 ? [entries] : entries.map((entry) => [entry])
+  })
 }
 
 function firstIncluding(points: BalancePoint[], source: string, at: string): number {

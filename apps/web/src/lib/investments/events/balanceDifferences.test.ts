@@ -184,6 +184,28 @@ describe('snapshots taken while the broker books two days', () => {
     expect(difference).toMatchObject({ status: 'possible_timing', isExact: false })
   })
 
+  it('stay possible if one of several dividends of a security on one day fits as well', () => {
+    // EEE (56) less and GGG (43.05) more, or the first III (100) less and JJJ (87.05) more
+    const twice = [
+      ...paid('III', '2026-06-10', 125, -25),
+      ...paid('III', '2026-06-10', 200, -40).map((event) => ({ ...event, id: `${event.id}-second` })),
+    ]
+    const more = [...events, ...twice, ...paid('JJJ', '2026-06-11', 120, -32.95)]
+    const points = [point('2026-06-10', included + 260 - 12.95), point('2026-06-11', sum(more))]
+    const [difference] = check(points, more).differences
+    expect(difference).toMatchObject({ status: 'possible_timing', isExact: false })
+    expect(difference.eventIds).toEqual(expect.arrayContaining([...ids('EEE', '2026-06-10'), 'III-2026-06-10']))
+  })
+
+  it('do not pair a dividend with a tax refund', () => {
+    // Only the refund (7.77) came early, not the dividend of the same security and day.
+    const more = [...events, ...paid('JJJ', '2026-06-11', 120, 7.77)]
+    const points = [point('2026-06-10', included - 56 + 7.77), point('2026-06-11', sum(more))]
+    expect(check(points, more).differences).toMatchObject([
+      { status: 'timing', eventIds: [...ids('EEE', '2026-06-10'), 'JJJ-2026-06-11-tax'] },
+    ])
+  })
+
   it('stay unexplained if the balance does not agree again', () => {
     const points = [
       point('2026-06-09', included - 266),
