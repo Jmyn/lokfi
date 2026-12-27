@@ -141,6 +141,60 @@ describe('the first snapshot', () => {
   })
 })
 
+describe('snapshots taken while the broker books two days', () => {
+  /** A dividend and its tax */
+  const paid = (symbol: string, date: string, amount: number, tax: number) => [
+    entry(`${symbol}-${date}`, date, amount, { symbol }),
+    entry(`${symbol}-${date}-tax`, date, tax, { symbol, type: 'DIVIDEND_TAX' }),
+  ]
+  const ids = (symbol: string, date: string) => [`${symbol}-${date}`, `${symbol}-${date}-tax`]
+  // Too many entries nearby to try every combination of them
+  const before = ['AAA', 'BBB', 'CCC', 'DDD'].flatMap((symbol, i) => paid(symbol, '2026-06-08', 40.1 + i, -12.03 - i))
+  const today = [...paid('EEE', '2026-06-10', 80, -24), ...paid('FFF', '2026-06-10', 300, -90)]
+  const next = [...paid('GGG', '2026-06-11', 61.5, -18.45), ...paid('HHH', '2026-06-11', 90.3, -27.09)]
+  const events = [entry('start', '2020-01-02', 1000), ...before, ...today, ...next]
+  const sum = (rows: DbPortfolioEvent[]) => rows.reduce((total, { netAmount }) => total + netAmount!, 0)
+  const included = sum(events) - sum(next)
+
+  it('can lack one payment and already have another', () => {
+    // EEE (56) is missing in both. GGG (43.05) is in both, and HHH (63.21) in the second.
+    const points = [
+      point('2026-06-10', included - 56 + 43.05),
+      point('2026-06-10', included - 56 + 43.05 + 63.21),
+      point('2026-06-11', sum(events)),
+    ]
+    const { differences } = check(points, events)
+    expect(differences).toMatchObject([
+      { status: 'timing', firstSeen: 0, matchedAgain: 2, isExact: true },
+      { status: 'timing', firstSeen: 1, matchedAgain: 2, isExact: true },
+    ])
+    expect(differences[0].eventIds).toEqual([...ids('EEE', '2026-06-10'), ...ids('GGG', '2026-06-11')])
+    expect(differences[1].eventIds).toEqual([
+      ...ids('EEE', '2026-06-10'),
+      ...ids('GGG', '2026-06-11'),
+      ...ids('HHH', '2026-06-11'),
+    ])
+  })
+
+  it('stay possible if other payments fit as well', () => {
+    const more = [...events, entry('III', '2026-06-10', 3), entry('JJJ', '2026-06-11', -9.95)]
+    const points = [point('2026-06-10', included + 3 - 12.95), point('2026-06-11', sum(more))]
+    const [difference] = check(points, more).differences
+    // 56 less and 43.05 more, or 3 less and 9.95 less
+    expect(difference).toMatchObject({ status: 'possible_timing', isExact: false })
+  })
+
+  it('stay unexplained if the balance does not agree again', () => {
+    const points = [
+      point('2026-06-09', included - 266),
+      point('2026-06-10', included - 12.95),
+      point('2026-06-11', sum(events) - 12.95),
+      point('2026-06-30', sum(events) - 12.95),
+    ]
+    expect(check(points, events).differences).toMatchObject([{ status: 'unexplained', amount: -12.95 }])
+  })
+})
+
 describe('older differences', () => {
   it('stay listed after later snapshots that match each other', () => {
     const points = ['09', '10', '11', '12'].map((day, i) => point(`2026-06-${day}`, i === 0 ? 1000 : 960))

@@ -74,6 +74,8 @@ export interface Move {
   eventId: string
   at: string
   amount?: number
+  /** The broker pays a dividend and takes its tax together, so both have the same one */
+  payment?: string
 }
 
 /** Whether a snapshot already includes what happened then. A date without a time is compared with the trading date. */
@@ -89,7 +91,8 @@ export function movesOf(events: DbPortfolioEvent[], points: BalancePoint[]): Mov
   const moves: Move[] = []
 
   for (const event of events) {
-    const { id: eventId, source, currency, occurredAt, securityKey, identifier, quantity, type } = event
+    const { id: eventId, source, currency, occurredAt, securityKey, symbol, identifier, quantity, type } = event
+    const paidBy = type === 'DIVIDEND' || type === 'DIVIDEND_TAX' ? (securityKey ?? symbol) : undefined
     // The other record in question already counts this cash.
     const countedElsewhere = event.review?.some((r) => r.kind === 'possible_same_trade') ?? false
     // Cash can be booked on a later day than the units, and on more than one day.
@@ -99,7 +102,15 @@ export function movesOf(events: DbPortfolioEvent[], points: BalancePoint[]): Mov
       // Crypto.com holds every currency but USD as units.
       const isUnits = source === 'cdc' && currency !== 'USD'
       const key = isUnits ? unitKey(source, `CRYPTO:${currency}`) : cashKey(source, segment, currency)
-      moves.push({ kind: isUnits ? 'units' : 'cash', source, key, eventId, at, amount })
+      moves.push({
+        kind: isUnits ? 'units' : 'cash',
+        source,
+        key,
+        eventId,
+        at,
+        amount,
+        ...(paidBy && { payment: paidBy }),
+      })
     }
     // The broker holds the legs of a combination, which this event does not name.
     if (!securityKey || event.secType === 'MLEG') continue
